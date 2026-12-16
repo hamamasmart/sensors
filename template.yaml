@@ -246,7 +246,7 @@ Resources:
                   - ","
                   - - yesoreyeram-infinity-datasource@4.1.9
                     - grafana-llm-app@1.3.0@https://github.com/hamamasmart/grafana-llm-app/releases/download/v1.3.0-hamama.1/grafana-llm-app-1.3.0-hamama.1.zip
-                    - grafana-assistant-app@1.1.0@https://github.com/hamamasmart/grafana-assistant-byok/releases/download/v1.1.0/grafana-assistant-app-1.1.0.zip
+                    - grafana-assistant-app@1.2.0@https://github.com/hamamasmart/grafana-assistant-byok/releases/download/v1.2.0/grafana-assistant-app-1.2.0.zip
               - Variable: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
                 Value: grafana-llm-app,grafana-assistant-app
               # Plugins come only from the list above: no installing/updating from

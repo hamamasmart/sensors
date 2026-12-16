@@ -61,7 +61,8 @@ Dashboards are edited in the Grafana UI as before; they are **not** provisioned 
 - **Settings:**
   - **Admins:** plugin page → Configuration, for the provider key, the **models users can pick**, the default model and **reasoning effort**, and **organization rules**.
   - **Organization rules:** a list; each rule can be turned off. The deploy seeds the Hamama-specific guidance (what the sensor data is, which data source, units), only when no rules are set. Edit it there afterwards.
-  - **Everyone:** the chat's ⚙ view for **personal rules**, and the composer for model, mode and effort.
+  - **Everyone:** the chat's ⚙ view for **personal rules**, and the composer for model, mode, effort and **context size**. The context meter next to the send button shows what fills the context.
+  - **Context sizes:** each model's context window is read from OpenRouter unless an admin sets it; admins also set the default context size per model.
 - **Looking at dashboards:** with a model marked **Images** (the deploy marks DeepSeek V4.1 Flash), the assistant can screenshot the open dashboard, a panel, or the page in the user's browser, and look at it (`look_at_dashboard`). This doesn't need Grafana's image renderer. Screenshots aren't kept in chat history.
 - **Grafana tools** come from the Grafana LLM app's MCP server. We run the **[hamamasmart/grafana-llm-app](https://github.com/hamamasmart/grafana-llm-app)** fork.
   - **Why the fork:** outside Grafana Cloud the official plugin runs every tool as its own service account, so any signed-in user (even a Viewer) would get that account's permissions.
