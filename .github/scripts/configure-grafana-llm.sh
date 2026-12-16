@@ -13,8 +13,8 @@
 #      set as GitHub repo variables to override the defaults below).
 set -euo pipefail
 
-base_model="${GRAFANA_LLM_BASE_MODEL:-anthropic/claude-haiku-5.5}"
-large_model="${GRAFANA_LLM_LARGE_MODEL:-anthropic/claude-sonnet-5.5}"
+base_model="${GRAFANA_LLM_BASE_MODEL:-deepseek/deepseek-v4.1-flash-1214}"
+large_model="${GRAFANA_LLM_LARGE_MODEL:-deepseek/deepseek-v4.1-flash-1214}"
 
 grafana_url=$(aws cloudformation describe-stacks --stack-name hamama --region "${AWS_REGION}" \
   --query "Stacks[0].Outputs[?OutputKey=='GrafanaUrl'].OutputValue" --output text)
