@@ -92,10 +92,20 @@ echo "${assistant_health}" | jq -e '.status == "OK"' >/dev/null \
 
 # The LLM plugin's health check calls the provider with the configured key and
 # each mapped model. Its top-level status is always OK; the real result is in
-# details.llmProvider (ok + per-model ok/error).
-health=$(api GET /api/plugins/grafana-llm-app/health)
-provider=$(echo "${health}" | jq -c '(.details // .jsonDetails) | (if type == "string" then fromjson else . end) | .llmProvider
-  | {configured, ok, error, models: (.models // {} | map_values({ok, error}))}')
-echo "LLM provider health: ${provider}"
-echo "${provider}" | jq -e '.configured and .ok and ([.models[].ok] | all)' >/dev/null \
-  || { echo "::error::LLM plugin can't reach OpenRouter with the configured key/models" >&2; exit 1; }
+# details.llmProvider (ok + per-model ok/error). The plugin caches the first
+# result in which any model works, including a model whose check timed out
+# ("context canceled"), until its settings change; so on a failed model,
+# re-save the settings (clears the cache) and check again.
+check_llm() {
+  api GET /api/plugins/grafana-llm-app/health | jq -c '(.details // .jsonDetails) | (if type == "string" then fromjson else . end) | .llmProvider
+    | {configured, ok, error, models: (.models // {} | map_values({ok, error}))}'
+}
+for attempt in 1 2 3; do
+  provider=$(check_llm)
+  echo "LLM provider health (attempt ${attempt}): ${provider}"
+  echo "${provider}" | jq -e '.configured and .ok and ([.models[].ok] | all)' >/dev/null && break
+  [ "${attempt}" = 3 ] && { echo "::error::LLM plugin can't reach OpenRouter with the configured key/models" >&2; exit 1; }
+  api GET /api/plugins/grafana-llm-app/settings | jq -c '{enabled, pinned, jsonData}' \
+    | api POST /api/plugins/grafana-llm-app/settings body >/dev/null
+  sleep 10
+done
