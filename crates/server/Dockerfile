@@ -16,7 +16,9 @@
 # install ca-certificates here — otherwise client build fails at startup with
 # "No CA certificates were loaded from the system".
 
-FROM ubuntu:24.04
+# Docker's official ubuntu image via AWS's public mirror: GitHub runners hit
+# Docker Hub's pull/auth rate limits (429) often enough to fail deploys.
+FROM public.ecr.aws/docker/library/ubuntu:24.04
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
