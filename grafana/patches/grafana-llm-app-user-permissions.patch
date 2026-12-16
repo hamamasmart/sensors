@@ -1,7 +1,7 @@
 From 7ec9ac8cf88f3807580d8d81e49e6ac3ed860e10 Mon Sep 17 00:00:00 2001
 From: yogevm15 <yogevm15@gmail.com>
 Date: Wed, 16 Dec 2026 16:53:17 +0200
-Subject: [PATCH] feat(mcp): limit MCP tools to the signed-in user's
+Subject: [PATCH 1/3] feat(mcp): limit MCP tools to the signed-in user's
  permissions
 
 Without on-behalf-of auth (everywhere outside Grafana Cloud), MCP tools call
@@ -773,6 +773,87 @@ index 3a57000..cd0a566 100644
  	}
  
  	jsonData, err := json.Marshal(settings)
+-- 
+2.53.0
+
+
+From c5cd4d15c27fc321bac3a019903db526b0953fea Mon Sep 17 00:00:00 2001
+From: yogevm15 <yogevm15@gmail.com>
+Date: Wed, 16 Dec 2026 18:00:23 +0200
+Subject: [PATCH 2/3] fix(mcp): return an empty tool list, not null, when the
+ permission check fails
+
+MCP clients validate tools/list results and reject a null tools field
+(the spec requires an array), so a failed permission lookup surfaced as a
+client-side validation error instead of an empty tool list.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ packages/grafana-llm-app/pkg/mcp/permissions.go      | 3 ++-
+ packages/grafana-llm-app/pkg/mcp/permissions_test.go | 4 ++++
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/packages/grafana-llm-app/pkg/mcp/permissions.go b/packages/grafana-llm-app/pkg/mcp/permissions.go
+index d41b9d1..9fef220 100644
+--- a/packages/grafana-llm-app/pkg/mcp/permissions.go
++++ b/packages/grafana-llm-app/pkg/mcp/permissions.go
+@@ -174,7 +174,8 @@ func (g *permissionGate) filterToolsList(ctx context.Context, next mcpsdk.Method
+ 	login, actions, err := g.userActions(ctx)
+ 	if err != nil {
+ 		log.DefaultLogger.Warn("MCP permission check failed, listing no tools", "user", login, "err", err)
+-		list.Tools = nil
++		// An empty list, not nil: the spec requires an array.
++		list.Tools = []*mcpsdk.Tool{}
+ 		return list, nil
+ 	}
+ 	list.Tools = slices.DeleteFunc(list.Tools, func(t *mcpsdk.Tool) bool {
+diff --git a/packages/grafana-llm-app/pkg/mcp/permissions_test.go b/packages/grafana-llm-app/pkg/mcp/permissions_test.go
+index 37895bd..c579f56 100644
+--- a/packages/grafana-llm-app/pkg/mcp/permissions_test.go
++++ b/packages/grafana-llm-app/pkg/mcp/permissions_test.go
+@@ -179,6 +179,10 @@ func TestPermissionGateFailsClosed(t *testing.T) {
+ 		f := &fakeFetcher{err: errors.New("boom")}
+ 		h := newGatedHandler(t, newPermissionGate(gatedTools(), f.fetch))
+ 		assert.Empty(t, listTools(t, h, requestCtx("viewer", false)))
++		// MCP clients validate the result: tools must be an array, never null.
++		var res map[string]any
++		require.NoError(t, json.Unmarshal(rpc(t, h, requestCtx("viewer", false), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &res))
++		assert.Equal(t, []any{}, res["tools"])
+ 		res := callTool(t, h, requestCtx("viewer", false), "read_dashboards")
+ 		assert.True(t, res.IsError)
+ 		assert.Contains(t, res.Text, "Could not check")
+-- 
+2.53.0
+
+
+From 2e69b977db9d1f23cf248ef8850009ed9fbe5b70 Mon Sep 17 00:00:00 2001
+From: yogevm15 <yogevm15@gmail.com>
+Date: Wed, 16 Dec 2026 18:00:39 +0200
+Subject: [PATCH 3/3] test(mcp): fix variable shadowing in the empty tool list
+ test
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ packages/grafana-llm-app/pkg/mcp/permissions_test.go | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/packages/grafana-llm-app/pkg/mcp/permissions_test.go b/packages/grafana-llm-app/pkg/mcp/permissions_test.go
+index c579f56..5c9b963 100644
+--- a/packages/grafana-llm-app/pkg/mcp/permissions_test.go
++++ b/packages/grafana-llm-app/pkg/mcp/permissions_test.go
+@@ -180,9 +180,9 @@ func TestPermissionGateFailsClosed(t *testing.T) {
+ 		h := newGatedHandler(t, newPermissionGate(gatedTools(), f.fetch))
+ 		assert.Empty(t, listTools(t, h, requestCtx("viewer", false)))
+ 		// MCP clients validate the result: tools must be an array, never null.
+-		var res map[string]any
+-		require.NoError(t, json.Unmarshal(rpc(t, h, requestCtx("viewer", false), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &res))
+-		assert.Equal(t, []any{}, res["tools"])
++		var list map[string]any
++		require.NoError(t, json.Unmarshal(rpc(t, h, requestCtx("viewer", false), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &list))
++		assert.Equal(t, []any{}, list["tools"])
+ 		res := callTool(t, h, requestCtx("viewer", false), "read_dashboards")
+ 		assert.True(t, res.IsError)
+ 		assert.Contains(t, res.Text, "Could not check")
 -- 
 2.53.0
 

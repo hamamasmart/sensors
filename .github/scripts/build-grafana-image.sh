@@ -8,11 +8,14 @@
 #   - hamama-assistant-app: our AI assistant (grafana/plugins/hamama-assistant-app),
 #     built from source here; unsigned.
 #   - yesoreyeram-infinity-datasource 4.1.9.
+# It also patches Grafana's frontend so hamama-assistant-app may dock in the
+# extension sidebar (grafana/patches/extension-sidebar-allowlist.py).
 # Every download is pinned by SHA-256. Needs go (version from the LLM app's
 # go.mod), node/npm (version from the assistant's .nvmrc), git, curl, unzip
 # and docker. Run from the repo root.
 set -euo pipefail
 
+GRAFANA_IMAGE=grafana/grafana:13.4.0
 LLM_VERSION=1.3.0
 LLM_ZIP_SHA256=10d3c2823e2729f21650d3a3956387ec994ccc74454ee27127653f71063c0921
 INFINITY_VERSION=4.1.9
@@ -57,7 +60,20 @@ fetch "https://grafana.com/api/plugins/yesoreyeram-infinity-datasource/versions/
   "$INFINITY_ZIP_SHA256" "$work/infinity.zip"
 unzip -q "$work/infinity.zip" -d "$plugins"
 
+# --- Grafana frontend: extension sidebar allow-list ----------------------------
+docker pull -q "$GRAFANA_IMAGE" >/dev/null
+build_dir=/usr/share/grafana/public/build
+chunk=$(docker run --rm --entrypoint sh "$GRAFANA_IMAGE" -c \
+  "grep -l 'grafana-grotfood-app\"]' $build_dir/*.js" | xargs -n1 basename)
+mkdir -p "$work/context/public-build"
+cid=$(docker create "$GRAFANA_IMAGE")
+docker cp "$cid:$build_dir/$chunk" "$work/context/public-build/$chunk"
+docker cp "$cid:$build_dir/assets-manifest.json" "$work/context/public-build/assets-manifest.json"
+docker rm "$cid" >/dev/null
+python3 "$repo_root/grafana/patches/extension-sidebar-allowlist.py" "$work/context/public-build"
+chmod -R go+rX "$work/context/public-build"
+
 chmod -R u+rwX,go+rX "$plugins"
 ls "$plugins"
 cp "$repo_root/grafana/Dockerfile" "$work/context/Dockerfile"
-docker build -t grafana:latest "$work/context"
+docker build --build-arg "GRAFANA_IMAGE=$GRAFANA_IMAGE" -t grafana:latest "$work/context"

@@ -1,11 +1,16 @@
 // Conversations are kept in the browser's localStorage, per Grafana user.
 
 import type { ChatMessage, Step } from './agent';
+import type { PageContext } from './context';
 
 export interface Exchange {
   user: string;
   steps: Step[];
   error?: string;
+  /** Page context that was attached to this message. */
+  context?: PageContext;
+  /** Number of model messages before this exchange (used to retry it). */
+  messagesBefore?: number;
 }
 
 export interface Conversation {

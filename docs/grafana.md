@@ -30,7 +30,9 @@ Dashboards are edited in the Grafana UI as before; they are **not** provisioned 
 
 ## Common changes
 
-- **Upgrade Grafana:** bump the `FROM` line in `grafana/Dockerfile` and deploy.
+- **Upgrade Grafana:** bump `GRAFANA_IMAGE` in `.github/scripts/build-grafana-image.sh` and deploy.
+  If the build fails at the extension sidebar step, the new Grafana changed its allow-list; adapt
+  `grafana/patches/extension-sidebar-allowlist.py`.
   Grafana migrates its database schema on startup.
 - **More CPU/RAM:** change `Power` (`micro` = 1 GB / 0.25 vCPU, $10/mo; `small` = 1 GB / 0.5 vCPU,
   $15/mo; `medium` = 2 GB / 1 vCPU, $40/mo).
@@ -49,6 +51,21 @@ OpenRouter's OpenAI-compatible API. Grafana Assistant itself can't be used here,
 through Grafana Cloud and has no bring-your-own-model option. We tried Graft first, but its tooling is
 built for Prometheus/Loki and couldn't use the Postgres SQL tools, so we replaced it.
 
+- **Where it appears:**
+  - **Side chat on every page:** the ✦ button in the top bar docks it next to the current page (it
+    can be resized, floated or moved to the left).
+  - **Full page:** sidebar → More apps → Hamama Assistant.
+  - **Panel menu:** Extensions → **Ask Hamama Assistant** opens the side chat about that panel.
+  - **Command palette:** Ctrl/Cmd+K → Ask Hamama Assistant.
+
+  The side chat knows which dashboard or panel you're on and attaches it as a removable context chip.
+  Both views share one conversation, and history is kept per user in the browser.
+- **Grafana frontend patch:** Grafana only lets its own plugins (e.g. Grafana Assistant) dock in the
+  extension sidebar; the list is hard-coded in the frontend bundle. The image build adds our plugin
+  ID to that list and updates the bundle's integrity hash
+  ([`grafana/patches/extension-sidebar-allowlist.py`](../grafana/patches/extension-sidebar-allowlist.py)).
+  It requires an exact single match, so a Grafana upgrade that changes the list fails the build instead
+  of silently dropping the side chat.
 - **Image:** the container runs a custom image ([`grafana/Dockerfile`](../grafana/Dockerfile)) with
   Infinity, the LLM plugin and Hamama Assistant baked in. Hamama Assistant is built from source in the same script. The deploy workflow builds it with
   [`build-grafana-image.sh`](../.github/scripts/build-grafana-image.sh), where every plugin is pinned
