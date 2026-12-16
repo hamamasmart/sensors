@@ -68,7 +68,8 @@ export function Markdown({ text }: { text: string }) {
 const getStyles = (theme: GrafanaTheme2) => ({
   markdown: css({
     lineHeight: 1.6,
-    overflowWrap: 'anywhere',
+    // break-word (not anywhere) so tables don't shrink columns to one letter.
+    overflowWrap: 'break-word',
     '& p': { margin: theme.spacing(0, 0, 1) },
     '& p:last-child': { marginBottom: 0 },
     '& ul, & ol': { paddingInlineStart: theme.spacing(2.5), margin: theme.spacing(0, 0, 1) },
@@ -94,8 +95,14 @@ const getStyles = (theme: GrafanaTheme2) => ({
     },
     '& pre code': { padding: 0, background: 'none', fontSize: theme.typography.bodySmall.fontSize },
     '& a': { color: theme.colors.text.link },
-    '& table': { borderCollapse: 'collapse', width: '100%', fontSize: theme.typography.bodySmall.fontSize },
-    '& th, & td': { border: `1px solid ${theme.colors.border.weak}`, padding: theme.spacing(0.5, 1), textAlign: 'start' },
+    '& table': { borderCollapse: 'collapse', minWidth: '100%', fontSize: theme.typography.bodySmall.fontSize },
+    // Cells stay on one line; wide tables scroll sideways in their wrapper.
+    '& th, & td': {
+      border: `1px solid ${theme.colors.border.weak}`,
+      padding: theme.spacing(0.5, 1),
+      textAlign: 'start',
+      whiteSpace: 'nowrap',
+    },
     '& th': { background: theme.colors.background.secondary, fontWeight: theme.typography.fontWeightMedium },
     '& blockquote': {
       margin: theme.spacing(1, 0),
