@@ -88,6 +88,12 @@ jobs:
           go-version: "1.27.3"
           cache: false
 
+      - name: Install Node.js
+        # Builds our Grafana assistant plugin for the Grafana image.
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: grafana/plugins/hamama-assistant-app/.nvmrc
+
       - name: Install AWS SAM CLI
         uses: aws-actions/setup-sam@v3
 
@@ -168,7 +174,8 @@ jobs:
 
       - name: Build Grafana image
         # grafana/grafana + pinned plugins, incl. the LLM app with the user
-        # permission patch (grafana/patches/). See the script header.
+        # permission patch (grafana/patches/) and our assistant plugin
+        # (grafana/plugins/). See the script header.
         run: .github/scripts/build-grafana-image.sh
 
       - name: Push Grafana image to Lightsail
@@ -193,7 +200,7 @@ jobs:
           GRAFANA_IMAGE_URI: ${{ env.grafana_image_uri }}
         run: .github/scripts/sam-deploy.sh "${IMAGE_URI}"
 
-      - name: Configure Grafana AI (LLM plugin → OpenRouter, Graft)
+      - name: Configure Grafana AI (LLM plugin → OpenRouter, Hamama Assistant)
         # Plugin settings live in Grafana's DB, not the template, so they're
         # applied over Grafana's HTTP API. Reuses the server's
         # OPENROUTER_API_KEY. Override models with the GRAFANA_LLM_BASE_MODEL /

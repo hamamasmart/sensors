@@ -5,16 +5,16 @@
 #     which limits MCP tools to the signed-in user's own Grafana permissions
 #     (upstream PR: https://github.com/grafana/grafana-llm-app/pull/1103).
 #     Rebuilding the backend breaks the plugin signature, so it runs unsigned.
-#   - vikshana-graft-app 0.6.11 (Graft AI assistant, unsigned, from GitHub).
+#   - hamama-assistant-app: our AI assistant (grafana/plugins/hamama-assistant-app),
+#     built from source here; unsigned.
 #   - yesoreyeram-infinity-datasource 4.1.9.
-# Every download is pinned by SHA-256. Needs go (version from the plugin's
-# go.mod), git, curl, unzip and docker. Run from the repo root.
+# Every download is pinned by SHA-256. Needs go (version from the LLM app's
+# go.mod), node/npm (version from the assistant's .nvmrc), git, curl, unzip
+# and docker. Run from the repo root.
 set -euo pipefail
 
 LLM_VERSION=1.3.0
 LLM_ZIP_SHA256=10d3c2823e2729f21650d3a3956387ec994ccc74454ee27127653f71063c0921
-GRAFT_VERSION=0.6.11
-GRAFT_ZIP_SHA256=d93d39f635f86390746e58e22568a5176eb20b5e501edb8d87fc9dbe1195c250
 INFINITY_VERSION=4.1.9
 INFINITY_ZIP_SHA256=b7d9e7219e26f655c9b03dc19c3d58bd2c4243c5b603956dab34c1c299c3cbe4
 
@@ -47,11 +47,10 @@ rm -f "$plugins/grafana-llm-app/MANIFEST.txt"
 # Only the linux/amd64 backend is needed (Lightsail is x86_64).
 find "$plugins/grafana-llm-app" -maxdepth 1 -name 'gpx_llm_*' ! -name 'gpx_llm_linux_amd64' -delete
 
-# --- Graft ------------------------------------------------------------------
-fetch "https://github.com/vikshana/vikshana-graft-app/releases/download/graft-v${GRAFT_VERSION}/vikshana-graft-app-graft-v${GRAFT_VERSION}.zip" \
-  "$GRAFT_ZIP_SHA256" "$work/graft.zip"
-unzip -q "$work/graft.zip" -d "$plugins"
-find "$plugins/vikshana-graft-app" -maxdepth 1 -name 'gpx_graft_*' ! -name 'gpx_graft_linux_amd64' -delete
+# --- Hamama Assistant (our plugin) -------------------------------------------
+(cd "$repo_root/grafana/plugins/hamama-assistant-app" && npm ci --no-audit --no-fund && npm run build)
+cp -r "$repo_root/grafana/plugins/hamama-assistant-app/dist" "$plugins/hamama-assistant-app"
+find "$plugins/hamama-assistant-app" -name '*.map' -delete
 
 # --- Infinity ---------------------------------------------------------------
 fetch "https://grafana.com/api/plugins/yesoreyeram-infinity-datasource/versions/${INFINITY_VERSION}/download?os=linux&arch=amd64" \

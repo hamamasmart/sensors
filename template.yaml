@@ -239,11 +239,17 @@ Resources:
               # Plugins are baked into the image (pinned, checksums verified):
               # Infinity (CSV from Google Sheets), the Grafana LLM app
               # (OpenRouter + Grafana MCP tools, with a patch that limits tools
-              # to the signed-in user's own permissions) and Graft (AI chat).
-              # Rebuilding the LLM app's backend breaks its signature, and Graft
-              # is unsigned; allow exactly these two plugin IDs.
+              # to the signed-in user's own permissions) and our own AI chat,
+              # hamama-assistant-app (grafana/plugins/). Rebuilding the LLM app's
+              # backend breaks its signature, and our plugin isn't signed; allow
+              # exactly these two plugin IDs.
               - Variable: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
-                Value: vikshana-graft-app,grafana-llm-app
+                Value: grafana-llm-app,hamama-assistant-app
+              # Grafana preinstalls the Grafana Assistant onboarding app, which
+              # only promotes connecting to Grafana Cloud's Assistant;
+              # hamama-assistant-app is the assistant here. Disabled plugins are neither installed nor loaded.
+              - Variable: GF_PLUGINS_DISABLE_PLUGINS
+                Value: grafana-assistantonboarding-app
               # Give the LLM app its managed service account, which its MCP tools
               # use to call Grafana (the patch then enforces each user's own
               # permissions). Single-org only, which is this setup.

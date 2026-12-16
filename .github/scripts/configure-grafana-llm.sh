@@ -5,7 +5,7 @@
 #     and limited to each user's own permissions (patched plugin, see
 #     build-grafana-image.sh). Enabling the plugin through its settings is also
 #     what activates its managed service account.
-#   - vikshana-graft-app (Graft AI assistant) → enabled.
+#   - hamama-assistant-app (our AI assistant, grafana/plugins/) → enabled.
 # Plugin settings live in Grafana's database, so they can't be set from
 # template.yaml; this script sets them through Grafana's HTTP API on every
 # deploy, so the repo is the source of truth (UI edits to these two plugins'
@@ -37,7 +37,7 @@ for i in $(seq 1 40); do
   [ "$i" = 40 ] && { echo "::error::Grafana not healthy after 10 minutes" >&2; exit 1; }
   sleep 15
 done
-for p in grafana-llm-app vikshana-graft-app; do
+for p in grafana-llm-app hamama-assistant-app; do
   api GET "/api/plugins/${p}/settings" >/dev/null \
     || { echo "::error::Plugin ${p} is not installed (check GF_PLUGINS_PREINSTALL_SYNC)" >&2; exit 1; }
 done
@@ -54,8 +54,9 @@ jq -n --arg key "${OPENROUTER_API_KEY}" --arg base "${base_model}" --arg large "
 }' | api POST /api/plugins/grafana-llm-app/settings body >/dev/null
 echo "LLM plugin → OpenRouter (base=${base_model}, large=${large_model})"
 
-echo '{"enabled": true, "pinned": true}' | api POST /api/plugins/vikshana-graft-app/settings body >/dev/null
-echo "Graft enabled"
+# Enable our assistant app so it shows up in the navigation.
+echo '{"enabled": true, "pinned": true}' | api POST /api/plugins/hamama-assistant-app/settings body >/dev/null
+echo "Hamama Assistant enabled"
 
 # The LLM plugin's health check calls the provider with the configured key and
 # each mapped model. Its top-level status is always OK; the real result is in

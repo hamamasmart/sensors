@@ -38,16 +38,19 @@ Dashboards are edited in the Grafana UI as before; they are **not** provisioned 
 - **Admin password:** `GRAFANA_ADMIN_PASSWORD` is only applied when Grafana starts on an empty
   database. To change it afterwards use the Grafana UI (or `grafana cli admin reset-admin-password`).
 
-## AI assistant (Graft + OpenRouter)
+## AI assistant (Hamama Assistant + OpenRouter)
 
-[Graft](https://github.com/vikshana/vikshana-graft-app) (AGPL-3.0) gives Grafana an AI chat that
-can search dashboards, run queries and read alerts. It runs on the
+Our own Grafana app plugin, **Hamama Assistant**
+([`grafana/plugins/hamama-assistant-app`](../grafana/plugins/hamama-assistant-app/README.md)), gives
+Grafana an AI chat (sidebar → **Assistant**). It can search dashboards, explore and query the Postgres
+sensor data with SQL, read alerts, and edit dashboards after asking for confirmation. It runs on the
 [Grafana LLM plugin](https://grafana.com/grafana/plugins/grafana-llm-app/), which is pointed at
-OpenRouter's OpenAI-compatible API. Grafana Assistant itself can't be used here because it only
-works through Grafana Cloud and has no bring-your-own-model option.
+OpenRouter's OpenAI-compatible API. Grafana Assistant itself can't be used here, because it only works
+through Grafana Cloud and has no bring-your-own-model option. We tried Graft first, but its tooling is
+built for Prometheus/Loki and couldn't use the Postgres SQL tools, so we replaced it.
 
 - **Image:** the container runs a custom image ([`grafana/Dockerfile`](../grafana/Dockerfile)) with
-  Infinity, the LLM plugin and Graft baked in. The deploy workflow builds it with
+  Infinity, the LLM plugin and Hamama Assistant baked in. Hamama Assistant is built from source in the same script. The deploy workflow builds it with
   [`build-grafana-image.sh`](../.github/scripts/build-grafana-image.sh), where every plugin is pinned
   and checked by SHA-256, and pushes it to the `hamama-grafana` registry. Nothing is downloaded when
   the container starts.
@@ -59,8 +62,8 @@ works through Grafana Cloud and has no bring-your-own-model option.
   and Editors can't touch data sources. The build applies it to upstream `v1.3.0` and rebuilds the
   backend. Upstream PR: <https://github.com/grafana/grafana-llm-app/pull/1103>. Once that's
   released, drop the patch and use the official build.
-- **Unsigned plugins:** rebuilding the backend breaks the LLM plugin's signature, and Graft is
-  unsigned, so `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly those two IDs.
+- **Unsigned plugins:** rebuilding the backend breaks the LLM plugin's signature, and our plugin
+  isn't signed, so `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly those two IDs.
 - **Managed service account:** `GF_AUTH_MANAGED_SERVICE_ACCOUNTS_ENABLED` plus the
   `externalServiceAccounts` feature toggle give the LLM plugin the account its tools use. Grafana
   keeps that account disabled until the plugin is enabled through its settings, which the deploy
@@ -77,11 +80,10 @@ works through Grafana Cloud and has no bring-your-own-model option.
 - **Data sent out:** prompts, and any query results the chat reads, go to OpenRouter and the chosen
   model. The sensor data source uses the read-only `grafana` Postgres role, so even SQL tools can't
   change readings.
-- **Upgrading a plugin:** bump its version and SHA-256 in `build-grafana-image.sh`. Review Graft
-  releases before upgrading, since it's unsigned. For the LLM plugin, check that the patch still
-  applies, or drop it once upstream has the fix.
-- **Known Graft issue:** Graft's own settings page can't list the tools (its backend tries to forward
-  the user's session, which Grafana doesn't pass to plugins). The chat itself isn't affected.
+- **Upgrading a plugin:** bump its version and SHA-256 in `build-grafana-image.sh`. For the LLM
+  plugin, check that the patch still applies, or drop it once upstream has the fix.
+- **Assistant settings:** behaviour (prompt, round limit, models) lives in the plugin source. Models
+  come from the LLM plugin: base for normal chat, large for the **Deep research** switch.
 
 ## One-time database setup
 
