@@ -1,4 +1,4 @@
-name: Deploy (server to Lightsail, scraper to Lambda)
+name: Deploy (server + Grafana to Lightsail, scraper to Lambda)
 
 # All AWS infra is declared in template.yaml (one SAM stack): the
 # AWS::Lightsail::Container that runs the server, and the scraper Lambda. This
@@ -29,6 +29,8 @@ name: Deploy (server to Lightsail, scraper to Lambda)
 #   AUTH_TOKEN        - shared bearer token (server checks it, scraper sends it)
 #   PHYTECH_EMAIL, PHYTECH_PASSWORD
 #   OPENROUTER_API_KEY  - OpenRouter key for vision-LLM image-analysis
+#   GRAFANA_DB_PASSWORD    - password of the grafana_app Postgres role (Grafana's own DB)
+#   GRAFANA_ADMIN_PASSWORD - Grafana `admin` password (only used on an empty DB)
 # Required GitHub vars:
 #   AWS_REGION          - must match the camera-images bucket's region (eu-north-1)
 
@@ -49,6 +51,8 @@ jobs:
       PHYTECH_EMAIL: ${{ secrets.PHYTECH_EMAIL }}
       PHYTECH_PASSWORD: ${{ secrets.PHYTECH_PASSWORD }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      GRAFANA_DB_PASSWORD: ${{ secrets.GRAFANA_DB_PASSWORD }}
+      GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
 

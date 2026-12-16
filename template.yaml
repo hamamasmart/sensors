@@ -1,12 +1,18 @@
 # AWS SAM template for the hamama stack — all AWS infra in one place.
 #
-# Two services:
+# Three services:
 #   - server  : AWS::Lightsail::Container (power nano, scale 1, ~$7/mo).
 #               Managed HTTPS on a stable default *.cs.amazonlightsail.com
 #               domain (no own domain needed, free cert) and NO request-body
 #               cap — large camera images that the old Lambda Function URL
 #               rejected with HTTP 413 now stream straight through.
 #   - scraper : AWS::Serverless::Function (lambda_runtime), hourly schedule.
+#   - grafana : AWS::Lightsail::Container (power micro, scale 1, ~$10/mo)
+#               running the stock grafana/grafana image. Stateless: Grafana's
+#               own database (dashboards, users, alert rules, …) lives in the
+#               `grafana` database on the same RDS instance, so it is covered by
+#               RDS backups and the container can be replaced freely. See
+#               docs/grafana.md.
 #
 # The Lightsail load balancer terminates TLS and proxies to the container on
 # 8080. The server (crates/server) runs plain axum; /health (unauthenticated)
@@ -68,6 +74,23 @@ Parameters:
     Description: >
       OpenRouter API key for the vision-LLM image-analysis endpoint the server
       calls on prompt-bearing camera uploads.
+    NoEcho: true
+  GrafanaDbHost:
+    Type: String
+    Default: hamama-smart.cvmm8smw60zy.eu-north-1.rds.amazonaws.com:5432
+    Description: host:port of the Postgres instance holding Grafana's own `grafana` database.
+  GrafanaDbPassword:
+    Type: String
+    Description: >
+      Password of the `grafana_app` Postgres role that owns the `grafana`
+      database (Grafana's internal state, not the sensor data).
+    NoEcho: true
+  GrafanaAdminPassword:
+    Type: String
+    Description: >
+      Password of Grafana's built-in `admin` user. Only applied when Grafana
+      initialises an empty database; changing it later has no effect (change it
+      in the Grafana UI instead).
     NoEcho: true
 
 Conditions:
@@ -156,6 +179,71 @@ Resources:
                 TimeoutSeconds: 5
           - !Ref AWS::NoValue
 
+  # Grafana (dashboards + alerting over the sensor data). Runs the public
+  # grafana/grafana image straight from Docker Hub — no build or push step.
+  # All state lives in the `grafana` Postgres database (GF_DATABASE_*), so the
+  # container is disposable: upgrading Grafana = bumping the image tag.
+  # One-time DB setup (already done for the live stack) is in docs/grafana.md.
+  GrafanaContainer:
+    Type: AWS::Lightsail::Container
+    Properties:
+      ServiceName: hamama-grafana
+      # micro = 1 GB RAM / 0.25 vCPU ($10/mo); Grafana idles at ~350 MB.
+      # Bump to small (0.5 vCPU, $15/mo) if dashboards feel slow.
+      Power: micro
+      Scale: 1
+      ContainerServiceDeployment:
+        Containers:
+          - ContainerName: grafana
+            Image: grafana/grafana:13.4.0
+            Ports:
+              - Port: "3000"
+                Protocol: HTTP
+            Environment:
+              - Variable: GF_DATABASE_TYPE
+                Value: postgres
+              - Variable: GF_DATABASE_HOST
+                Value: !Ref GrafanaDbHost
+              - Variable: GF_DATABASE_NAME
+                Value: grafana
+              - Variable: GF_DATABASE_USER
+                Value: grafana_app
+              - Variable: GF_DATABASE_PASSWORD
+                Value: !Ref GrafanaDbPassword
+              - Variable: GF_DATABASE_SSL_MODE
+                Value: require
+              - Variable: GF_SECURITY_ADMIN_PASSWORD
+                Value: !Ref GrafanaAdminPassword
+              # Container-service URLs are <service>.<per-account-id>.<region>
+              # .cs.amazonlightsail.com, so Grafana's own URL is derived from
+              # the server's (a resource can't !GetAtt its own Url). Used for
+              # absolute links: alert notifications, public-dashboard links.
+              - Variable: GF_SERVER_ROOT_URL
+                Value: !Join
+                  - ""
+                  - - "https://hamama-grafana."
+                    - !Select [1, !Split ["://hamama-server.", !GetAtt ServerContainer.Url]]
+              - Variable: GF_USERS_ALLOW_SIGN_UP
+                Value: "false"
+              - Variable: GF_ANALYTICS_REPORTING_ENABLED
+                Value: "false"
+              - Variable: GF_DATE_FORMATS_DEFAULT_TIMEZONE
+                Value: Asia/Jerusalem
+              # Infinity data source (CSV from Google Sheets) — the only
+              # non-bundled plugin the dashboards use. Installed at startup.
+              - Variable: GF_PLUGINS_PREINSTALL_SYNC
+                Value: yesoreyeram-infinity-datasource
+        PublicEndpoint:
+          ContainerName: grafana
+          ContainerPort: 3000
+          HealthCheckConfig:
+            Path: /api/health
+            SuccessCodes: "200"
+            HealthyThreshold: 2
+            UnhealthyThreshold: 3
+            IntervalSeconds: 15
+            TimeoutSeconds: 5
+
   ScraperFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -189,3 +277,6 @@ Outputs:
   ServerUrl:
     Description: HTTPS endpoint of the server on Lightsail (called by the Pi + scraper).
     Value: !GetAtt ServerContainer.Url
+  GrafanaUrl:
+    Description: HTTPS endpoint of Grafana on Lightsail.
+    Value: !GetAtt GrafanaContainer.Url
