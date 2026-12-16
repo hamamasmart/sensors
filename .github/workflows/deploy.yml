@@ -62,6 +62,13 @@ jobs:
       # (aarch64 cross-compile) — so disable moonrepo's narrower cache.
       - name: Install Rust toolchain with Cargo Lambda
         uses: moonrepo/setup-rust@v1
+        # setup-rust installs `bins` with cargo-binstall, which looks up
+        # releases via the GitHub API. Without a token that's the anonymous
+        # 60 req/h limit shared per runner IP, and binstall waits out the
+        # rate-limit reset — the step then hangs for many minutes. binstall
+        # picks GITHUB_TOKEN up from the environment.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           bins: cargo-lambda
           cache: false
