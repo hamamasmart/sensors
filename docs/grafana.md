@@ -37,6 +37,25 @@ Dashboards are edited in the Grafana UI as before; they are **not** provisioned 
 - **Admin password:** `GRAFANA_ADMIN_PASSWORD` is only applied when Grafana starts on an empty
   database. To change it afterwards use the Grafana UI (or `grafana cli admin reset-admin-password`).
 
+## AI assistant (Graft + OpenRouter)
+
+[Graft](https://github.com/vikshana/vikshana-graft-app) (AGPL-3.0) gives Grafana an AI chat that
+can search dashboards, run queries and read alerts. It runs on the
+[Grafana LLM plugin](https://grafana.com/grafana/plugins/grafana-llm-app/), which is pointed at
+OpenRouter's OpenAI-compatible API. Grafana Assistant itself can't be used here because it only
+works through Grafana Cloud and has no bring-your-own-model option.
+
+- Both plugins are pinned in `GF_PLUGINS_PREINSTALL_SYNC`. Graft isn't in the Grafana catalog, so
+  it's installed from its GitHub release zip. It is unsigned, and
+  `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly `vikshana-graft-app`.
+- The OpenRouter key and model choice are set in the UI (**Administration → Plugins → Grafana
+  LLM**: *Use OpenAI-compatible API*, URL `https://openrouter.ai/api/v1`, then the base/large model
+  mappings). They're stored in Grafana's database, not in this repo.
+- Graft acts with the logged-in user's permissions (Editors can change dashboards through it).
+  Prompts and any query results it reads are sent to OpenRouter and the chosen model.
+- To upgrade Graft, bump both the version and the release URL in `GF_PLUGINS_PREINSTALL_SYNC`.
+  Review the release first, since it's unsigned.
+
 ## One-time database setup
 
 Already done for the live stack (2026-12-16). Needed only when recreating the RDS instance. Run as

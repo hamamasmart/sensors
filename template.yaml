@@ -229,10 +229,20 @@ Resources:
                 Value: "false"
               - Variable: GF_DATE_FORMATS_DEFAULT_TIMEZONE
                 Value: Asia/Jerusalem
-              # Infinity data source (CSV from Google Sheets) — the only
-              # non-bundled plugin the dashboards use. Installed at startup.
+              # Plugins installed at startup (id@version[@url]), all pinned so a
+              # redeploy never upgrades one silently:
+              #   - Infinity: CSV from Google Sheets, used by the dashboards.
+              #   - Grafana LLM app: model provider config (OpenRouter, via its
+              #     OpenAI-compatible API) + Grafana MCP tools.
+              #   - Graft: open-source AI chat assistant on top of the LLM app.
+              #     Not in the Grafana catalog, so it comes from its GitHub
+              #     release zip (AGPL-3.0, https://github.com/vikshana/vikshana-graft-app).
               - Variable: GF_PLUGINS_PREINSTALL_SYNC
-                Value: yesoreyeram-infinity-datasource
+                Value: >-
+                  yesoreyeram-infinity-datasource@4.1.9,grafana-llm-app@1.3.0,vikshana-graft-app@0.6.11@https://github.com/vikshana/vikshana-graft-app/releases/download/graft-v0.6.11/vikshana-graft-app-graft-v0.6.11.zip
+              # Graft is unsigned; allow exactly that plugin ID and nothing else.
+              - Variable: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
+                Value: vikshana-graft-app
         PublicEndpoint:
           ContainerName: grafana
           ContainerPort: 3000
