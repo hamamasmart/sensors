@@ -10,9 +10,6 @@
 #        UsePreviousValue, so a flaky bootstrap re-run can't clobber a live
 #        deployment). The real image URI on every later deploy.
 #
-# GRAFANA_IMAGE_URI (optional env) — the pushed Grafana image; omitted when
-# empty so the previous value (or the stock-image default) is kept.
-#
 # Secrets arrive via env vars (DATABASE_URL, AUTH_TOKEN, PHYTECH_EMAIL,
 # PHYTECH_PASSWORD, OPENROUTER_API_KEY, GRAFANA_DB_PASSWORD,
 # GRAFANA_ADMIN_PASSWORD) rather than argv so values with shell
@@ -29,10 +26,6 @@ if [ -n "$image_uri" ]; then
 else
   image_override=""
 fi
-grafana_image_override=""
-if [ -n "${GRAFANA_IMAGE_URI:-}" ]; then
-  grafana_image_override="GrafanaImageUri=${GRAFANA_IMAGE_URI}"
-fi
 
 sam deploy \
   --template-file template.yaml \
@@ -46,7 +39,6 @@ sam deploy \
   --no-fail-on-empty-changeset \
   --parameter-overrides \
     ${image_override} \
-    ${grafana_image_override} \
     DatabaseUrl="${DATABASE_URL}" \
     AuthToken="${AUTH_TOKEN}" \
     PhytechEmail="${PHYTECH_EMAIL}" \

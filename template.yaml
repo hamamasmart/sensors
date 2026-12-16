@@ -75,13 +75,6 @@ Parameters:
       OpenRouter API key for the vision-LLM image-analysis endpoint the server
       calls on prompt-bearing camera uploads.
     NoEcho: true
-  GrafanaImageUri:
-    Type: String
-    Default: grafana/grafana:13.4.0
-    Description: >
-      Lightsail-registered Grafana image URI (":hamama-grafana.grafana.N") built
-      by .github/scripts/build-grafana-image.sh with the plugins baked in. The
-      stock image is only used until the first image is pushed (bootstrap).
   GrafanaDbHost:
     Type: String
     Default: hamama-smart.cvmm8smw60zy.eu-north-1.rds.amazonaws.com:5432
@@ -186,10 +179,10 @@ Resources:
                 TimeoutSeconds: 5
           - !Ref AWS::NoValue
 
-  # Grafana (dashboards + alerting over the sensor data). The image is
-  # grafana/grafana plus pinned plugins (grafana/Dockerfile, built and pushed by
-  # the deploy workflow). All state lives in the `grafana` Postgres database
-  # (GF_DATABASE_*), so the container is disposable.
+  # Grafana (dashboards + alerting over the sensor data). Stock grafana/grafana
+  # image; plugins are installed from pinned releases at startup
+  # (GF_PLUGINS_PREINSTALL_SYNC). All state lives in the `grafana` Postgres
+  # database (GF_DATABASE_*), so the container is disposable.
   # One-time DB setup (already done for the live stack) is in docs/grafana.md.
   GrafanaContainer:
     Type: AWS::Lightsail::Container
@@ -202,7 +195,8 @@ Resources:
       ContainerServiceDeployment:
         Containers:
           - ContainerName: grafana
-            Image: !Ref GrafanaImageUri
+            # Stock Grafana; plugins are installed at startup (below).
+            Image: grafana/grafana:13.4.0
             Ports:
               - Port: "3000"
                 Protocol: HTTP
@@ -236,17 +230,27 @@ Resources:
                 Value: "false"
               - Variable: GF_DATE_FORMATS_DEFAULT_TIMEZONE
                 Value: Asia/Jerusalem
-              # Plugins are baked into the image (pinned, checksums verified):
-              # Infinity (CSV from Google Sheets), the Grafana LLM app (Grafana
-              # MCP tools, patched to limit tools to each user's own permissions)
-              # and our Grafana Assistant replacement (grafana/plugins/
-              # grafana-assistant-app: official plugin ID, our own code, BYOK).
-              # The rebuilt LLM app backend and our plugin are unsigned; allow
-              # exactly these two plugin IDs.
+              # Plugins, installed from pinned releases on every start (the
+              # container has no persistent disk), before Grafana serves:
+              #   - Infinity (CSV from Google Sheets), from grafana.com.
+              #   - grafana-llm-app (Grafana MCP tools) from the hamamasmart fork:
+              #     upstream 1.3.0 with tools limited to each user's own Grafana
+              #     permissions (https://github.com/hamamasmart/grafana-llm-app,
+              #     upstream PR grafana/grafana-llm-app#1103).
+              #   - grafana-assistant-app: our Grafana Assistant replacement with
+              #     our own model provider
+              #     (https://github.com/hamamasmart/grafana-assistant-byok).
+              # The last two are unsigned; allow exactly those two plugin IDs.
+              - Variable: GF_PLUGINS_PREINSTALL_SYNC
+                Value: !Join
+                  - ","
+                  - - yesoreyeram-infinity-datasource@4.1.9
+                    - grafana-llm-app@1.3.0@https://github.com/hamamasmart/grafana-llm-app/releases/download/v1.3.0-hamama.1/grafana-llm-app-1.3.0-hamama.1.zip
+                    - grafana-assistant-app@1.0.0@https://github.com/hamamasmart/grafana-assistant-byok/releases/download/v1.0.0/grafana-assistant-app-1.0.0.zip
               - Variable: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
                 Value: grafana-llm-app,grafana-assistant-app
-              # Plugins come only from the image: no installing/updating from the
-              # UI. Our assistant shares the official Assistant's ID, so the
+              # Plugins come only from the list above: no installing/updating from
+              # the UI. Our assistant shares the official Assistant's ID, so the
               # catalog would otherwise offer to "update" it to Grafana's
               # proprietary plugin (which needs Grafana Cloud).
               - Variable: GF_PLUGINS_PLUGIN_ADMIN_ENABLED

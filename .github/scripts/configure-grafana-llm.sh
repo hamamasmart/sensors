@@ -2,14 +2,15 @@
 # Configure Grafana's AI plugins after `sam deploy`:
 #   - grafana-llm-app → OpenRouter (OpenAI-compatible API), using the same
 #     OPENROUTER_API_KEY the server uses, with the Grafana MCP tools enabled
-#     and limited to each user's own permissions (patched plugin, see
-#     build-grafana-image.sh). Enabling the plugin through its settings is also
-#     what activates its managed service account.
+#     and limited to each user's own permissions (hamamasmart/grafana-llm-app
+#     release, see template.yaml). Enabling the plugin through its settings is
+#     also what activates its managed service account.
 #   - grafana-assistant-app (our Grafana Assistant replacement,
-#     grafana/plugins/grafana-assistant-app) → enabled, with the same
-#     OpenRouter key. Its model list, default model/effort and organization
-#     rules are only seeded on the first deploy; after that admins manage them
-#     on the plugin's Configuration page and deploys keep their edits.
+#     https://github.com/hamamasmart/grafana-assistant-byok) → enabled, with the
+#     same OpenRouter key. Its model list, default model/effort and organization
+#     rules (what Hamama's data is; see hamama_rules below) are only seeded when
+#     missing; after that admins manage them on the plugin's Configuration page
+#     and deploys keep their edits.
 # Plugin settings live in Grafana's database, so they can't be set from
 # template.yaml; this script sets them through Grafana's HTTP API on every
 # deploy. The LLM plugin's settings and both API keys are owned by the repo
@@ -60,14 +61,22 @@ echo "LLM plugin → OpenRouter (base=${base_model}, large=${large_model})"
 
 # Our assistant: keep whatever admins set (models, defaults, org rules) and
 # only fill in what's missing; the key always comes from the repo secret.
+hamama_rules=$(cat <<'RULES'
+Hamama runs agricultural and greenhouse research (soil, climate, irrigation, water quality, light and plant sensors, plus student experiments). Many dashboards and folders have Hebrew names.
+Sensor data lives in PostgreSQL behind the Grafana data source "Hamama Sensors" (get its UID with list_datasources); its database user is read-only. Look up sensor IDs and categories in the database instead of guessing them.
+Some dashboards read CSV from Google Sheets through the Infinity data source; inspect them with get_dashboard_panel_queries.
+Users are in Israel (Asia/Jerusalem); use Celsius and metric units.
+RULES
+)
 current=$(api GET /api/plugins/grafana-assistant-app/settings | jq -c '.jsonData // {}')
-jq -n --argjson cur "${current}" --arg key "${OPENROUTER_API_KEY}" --arg model "${base_model}" '{
+jq -n --argjson cur "${current}" --arg key "${OPENROUTER_API_KEY}" --arg model "${base_model}" --arg rules "${hamama_rules}" '{
   enabled: true, pinned: true,
   jsonData: ({
     providerUrl: "https://openrouter.ai/api/v1",
     models: [{ id: $model, label: "DeepSeek V4.1 Flash", reasoning: true }],
     defaultModel: $model,
-    defaultEffort: "low"
+    defaultEffort: "low",
+    orgRules: $rules
   } + $cur),
   secureJsonData: { apiKey: $key }
 }' | api POST /api/plugins/grafana-assistant-app/settings body >/dev/null
