@@ -69,18 +69,22 @@ Users are in Israel (Asia/Jerusalem); use Celsius and metric units.
 RULES
 )
 current=$(api GET /api/plugins/grafana-assistant-app/settings | jq -c '.jsonData // {}')
+# Rules are a list (one rule per line of hamama_rules); a model that's missing
+# the "accepts images" flag gets it when it's the seeded model (DeepSeek V4.1
+# Flash takes images), which turns on the assistant's screenshot tool.
 jq -n --argjson cur "${current}" --arg key "${OPENROUTER_API_KEY}" --arg model "${base_model}" --arg rules "${hamama_rules}" '{
   enabled: true, pinned: true,
-  jsonData: ({
+  jsonData: (({
     providerUrl: "https://openrouter.ai/api/v1",
-    models: [{ id: $model, label: "DeepSeek V4.1 Flash", reasoning: true }],
+    models: [{ id: $model, label: "DeepSeek V4.1 Flash", reasoning: true, vision: true }],
     defaultModel: $model,
     defaultEffort: "low",
-    orgRules: $rules
-  } + $cur),
+    orgRules: [$rules | split("\n") | to_entries[] | select(.value != "") | { id: "hamama-\(.key)", text: .value, enabled: true }]
+  } + $cur)
+  | .models |= map(if .id == $model and (has("vision") | not) then . + { vision: true } else . end)),
   secureJsonData: { apiKey: $key }
 }' | api POST /api/plugins/grafana-assistant-app/settings body >/dev/null
-echo "Assistant enabled: $(api GET /api/plugins/grafana-assistant-app/settings | jq -c '.jsonData | {models: [.models[].id], defaultModel, defaultEffort}')"
+echo "Assistant enabled: $(api GET /api/plugins/grafana-assistant-app/settings | jq -c '.jsonData | {models: [.models[] | {id, vision}], defaultModel, defaultEffort, orgRules: (.orgRules | if type == "array" then length else type end)}')"
 assistant_health=$(api GET /api/plugins/grafana-assistant-app/health)
 echo "Assistant health: $(echo "${assistant_health}" | jq -c '{status, message}')"
 echo "${assistant_health}" | jq -e '.status == "OK"' >/dev/null \
