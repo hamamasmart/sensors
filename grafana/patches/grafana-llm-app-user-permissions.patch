@@ -1,0 +1,778 @@
+From 7ec9ac8cf88f3807580d8d81e49e6ac3ed860e10 Mon Sep 17 00:00:00 2001
+From: yogevm15 <yogevm15@gmail.com>
+Date: Wed, 16 Dec 2026 16:53:17 +0200
+Subject: [PATCH] feat(mcp): limit MCP tools to the signed-in user's
+ permissions
+
+Without on-behalf-of auth (everywhere outside Grafana Cloud), MCP tools call
+Grafana with the plugin's managed service account token, so any signed-in user
+- including a Viewer, and with or without an app such as an assistant UI in
+front - gets the service account's permissions through the MCP endpoint:
+creating data sources, writing alert rules, installing plugins (when enabled),
+and so on.
+
+Add a permission gate as MCP receiving middleware, used when tools run with the
+service account token:
+
+- tools/list only returns the tools whose declared RBAC actions
+  (mcpgrafana.RequiresPermissions) the signed-in user holds.
+- tools/call is refused with a tool error naming the missing actions.
+- It fails closed: no user, a tool without declared permissions, or a failed
+  permission lookup means no access. Tools that declare no actions stay
+  available to any signed-in user.
+- The user comes from the plugin request context (Grafana sets it on every
+  resource and Live request); the Live transport now also sets it from the
+  publish request's PluginContext.
+- The user's actions are read with the service account (users:read,
+  users.permissions:read, already granted) via
+  /api/access-control/users/permissions/search, one request per action prefix,
+  cached per user for a minute.
+- Actions are checked without scopes, and group/resource:verb actions (only
+  meaningful for on-behalf-of tokens) are ignored.
+- On-behalf-of requests (Grafana Cloud) are untouched: Grafana already checks
+  the user's own permissions there.
+
+The gate is on by default and can be turned off with
+`mcp.enforceUserPermissions: false` in the plugin's jsonData.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../grafana-llm-app/pkg/mcp/live_server.go    |  10 +
+ packages/grafana-llm-app/pkg/mcp/mcp.go       |  13 +-
+ .../grafana-llm-app/pkg/mcp/permissions.go    | 281 +++++++++++++++++
+ .../pkg/mcp/permissions_test.go               | 287 ++++++++++++++++++
+ packages/grafana-llm-app/pkg/plugin/app.go    |   3 +
+ .../grafana-llm-app/pkg/plugin/settings.go    |  10 +
+ .../pkg/plugin/settings_test.go               |  20 ++
+ .../grafana-llm-app/pkg/plugin/stream_test.go |   6 +-
+ 8 files changed, 628 insertions(+), 2 deletions(-)
+ create mode 100644 packages/grafana-llm-app/pkg/mcp/permissions.go
+ create mode 100644 packages/grafana-llm-app/pkg/mcp/permissions_test.go
+
+diff --git a/packages/grafana-llm-app/pkg/mcp/live_server.go b/packages/grafana-llm-app/pkg/mcp/live_server.go
+index ee356a2..198b517 100644
+--- a/packages/grafana-llm-app/pkg/mcp/live_server.go
++++ b/packages/grafana-llm-app/pkg/mcp/live_server.go
+@@ -289,9 +289,19 @@ func composeGrafanaLiveContextFuncs(funcs ...GrafanaLiveContextFunc) GrafanaLive
+ 	}
+ }
+ 
++// extractUserFromGrafanaLiveRequest sets the user who sent the Live message as
++// the request user, so tools (and the permission gate) see who is calling.
++func extractUserFromGrafanaLiveRequest(ctx context.Context, pCtx *backend.PluginContext, _, _ string) context.Context {
++	if pCtx != nil && pCtx.User != nil {
++		ctx = backend.WithUser(ctx, pCtx.User)
++	}
++	return ctx
++}
++
+ // composedGrafanaLiveContextFunc is a GrafanaLiveContextFunc that calls all the context
+ // extraction functions in order to set up the complete context for MCP requests.
+ var composedGrafanaLiveContextFunc = composeGrafanaLiveContextFuncs(
++	extractUserFromGrafanaLiveRequest,
+ 	extractGrafanaInfoFromGrafanaLiveRequest,
+ 	extractGrafanaClientFromGrafanaLiveRequest,
+ 	extractIncidentClientFromGrafanaLiveRequest,
+diff --git a/packages/grafana-llm-app/pkg/mcp/mcp.go b/packages/grafana-llm-app/pkg/mcp/mcp.go
+index eb357b6..99b0ce8 100644
+--- a/packages/grafana-llm-app/pkg/mcp/mcp.go
++++ b/packages/grafana-llm-app/pkg/mcp/mcp.go
+@@ -3,6 +3,7 @@ package mcp
+ import (
+ 	"fmt"
+ 	"net/http"
++	"time"
+ 
+ 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
+ 	"github.com/grafana/mcp-grafana/v2/resources"
+@@ -118,6 +119,11 @@ type Settings struct {
+ 
+ 	// If nil, all toolsets are enabled.
+ 	IsToolsetEnabled func(toolset Toolset) bool
++
++	// EnforceUserPermissions limits tools to the signed-in user's own Grafana
++	// permissions when tools run with the service account token (no
++	// on-behalf-of auth). See permissionGate.
++	EnforceUserPermissions bool
+ }
+ 
+ func (s Settings) isToolsetEnabled(toolset Toolset) bool {
+@@ -172,7 +178,12 @@ type MCP struct {
+ func New(settings Settings, pluginVersion string) (*MCP, error) {
+ 	log.DefaultLogger.Debug("Initializing MCP server")
+ 	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "grafana-llm-app", Version: pluginVersion}, nil)
+-	tools.Resolve(settings.policy()).Register(srv)
++	selection := tools.Resolve(settings.policy())
++	selection.Register(srv)
++	if settings.EnforceUserPermissions {
++		gate := newPermissionGate(selection.Tools, grafanaUserPermissions(&http.Client{Timeout: 10 * time.Second}))
++		srv.AddReceivingMiddleware(gate.middleware())
++	}
+ 	if settings.isToolsetEnabled(ToolsetDatasource) {
+ 		resources.Register(srv, resources.Datasources)
+ 	}
+diff --git a/packages/grafana-llm-app/pkg/mcp/permissions.go b/packages/grafana-llm-app/pkg/mcp/permissions.go
+new file mode 100644
+index 0000000..d41b9d1
+--- /dev/null
++++ b/packages/grafana-llm-app/pkg/mcp/permissions.go
+@@ -0,0 +1,281 @@
++package mcp
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/url"
++	"slices"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/grafana/grafana-plugin-sdk-go/backend"
++	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
++	mcpgrafana "github.com/grafana/mcp-grafana/v2"
++	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
++)
++
++// Without on-behalf-of auth (anywhere outside Grafana Cloud), tools call
++// Grafana with the plugin's service account token, so every signed-in user
++// would get the service account's permissions. The permission gate restores
++// the signed-in user's own permissions: tools/list only returns the tools the
++// user may use, and tools/call is refused when the user lacks one of the RBAC
++// actions the tool declares with mcpgrafana.RequiresPermissions.
++//
++// Actions are checked without scopes (a user who may write some dashboards may
++// use the dashboard write tool), and the call itself still runs as the service
++// account. Actions in the group/resource:verb form (they contain a "/") are
++// only meaningful for on-behalf-of tokens and are ignored.
++
++const permissionCacheTTL = time.Minute
++
++// userPermissionsFetcher returns the set of RBAC actions held by the user with
++// the given login, for the given action prefixes.
++type userPermissionsFetcher func(ctx context.Context, login string, prefixes []string) (map[string]bool, error)
++
++type cachedPermissions struct {
++	actions map[string]bool
++	expires time.Time
++}
++
++type permissionGate struct {
++	// required maps tool name to the user actions it needs. Tools missing from
++	// the map didn't declare their permissions and are refused.
++	required map[string][]string
++	// prefixes are the action prefixes to fetch to cover all required actions.
++	prefixes []string
++	fetch    userPermissionsFetcher
++	now      func() time.Time
++
++	mu    sync.Mutex
++	cache map[string]cachedPermissions
++}
++
++func newPermissionGate(tools []mcpgrafana.Tool, fetch userPermissionsFetcher) *permissionGate {
++	g := &permissionGate{
++		required: make(map[string][]string, len(tools)),
++		fetch:    fetch,
++		now:      time.Now,
++		cache:    map[string]cachedPermissions{},
++	}
++	prefixes := map[string]bool{}
++	for _, t := range tools {
++		perms, ok := mcpgrafana.ToolRequiredPermissions(t.Tool)
++		if !ok {
++			continue
++		}
++		actions := make([]string, 0, len(perms))
++		for _, p := range perms {
++			if strings.Contains(p, "/") {
++				continue
++			}
++			actions = append(actions, p)
++			prefixes[actionPrefix(p)] = true
++		}
++		g.required[t.Tool.Name] = actions
++	}
++	for p := range prefixes {
++		g.prefixes = append(g.prefixes, p)
++	}
++	sort.Strings(g.prefixes)
++	return g
++}
++
++// actionPrefix returns the part of an action before its first "." or ":",
++// e.g. "alert" for "alert.rules:read" and "dashboards" for "dashboards:write".
++func actionPrefix(action string) string {
++	if i := strings.IndexAny(action, ".:"); i > 0 {
++		return action[:i]
++	}
++	return action
++}
++
++// enforced reports whether the gate applies to this request. With on-behalf-of
++// auth Grafana already checks the user's own permissions.
++func (g *permissionGate) enforced(ctx context.Context) bool {
++	cfg := mcpgrafana.GrafanaConfigFromContext(ctx)
++	return cfg.AccessToken == "" || cfg.IDToken == ""
++}
++
++// userActions returns the signed-in user's actions, cached per login.
++func (g *permissionGate) userActions(ctx context.Context) (string, map[string]bool, error) {
++	user := backend.UserFromContext(ctx)
++	if user == nil || user.Login == "" {
++		return "", nil, fmt.Errorf("no signed-in user in request")
++	}
++	g.mu.Lock()
++	c, ok := g.cache[user.Login]
++	g.mu.Unlock()
++	if ok && g.now().Before(c.expires) {
++		return user.Login, c.actions, nil
++	}
++	actions, err := g.fetch(ctx, user.Login, g.prefixes)
++	if err != nil {
++		return user.Login, nil, err
++	}
++	g.mu.Lock()
++	g.cache[user.Login] = cachedPermissions{actions: actions, expires: g.now().Add(permissionCacheTTL)}
++	g.mu.Unlock()
++	return user.Login, actions, nil
++}
++
++// missing returns the actions the tool needs that the user lacks, and whether
++// the tool declared its permissions at all.
++func (g *permissionGate) missing(tool string, actions map[string]bool) ([]string, bool) {
++	required, ok := g.required[tool]
++	if !ok {
++		return nil, false
++	}
++	var missing []string
++	for _, a := range required {
++		if !actions[a] {
++			missing = append(missing, a)
++		}
++	}
++	return missing, true
++}
++
++func (g *permissionGate) middleware() mcpsdk.Middleware {
++	return func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
++		return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
++			if !g.enforced(ctx) {
++				return next(ctx, method, req)
++			}
++			switch method {
++			case "tools/list":
++				return g.filterToolsList(ctx, next, method, req)
++			case "tools/call":
++				params, ok := req.GetParams().(*mcpsdk.CallToolParamsRaw)
++				if !ok || params == nil {
++					return next(ctx, method, req)
++				}
++				if denied := g.checkCall(ctx, params.Name); denied != nil {
++					return denied, nil
++				}
++			}
++			return next(ctx, method, req)
++		}
++	}
++}
++
++func (g *permissionGate) filterToolsList(ctx context.Context, next mcpsdk.MethodHandler, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
++	res, err := next(ctx, method, req)
++	if err != nil {
++		return res, err
++	}
++	list, ok := res.(*mcpsdk.ListToolsResult)
++	if !ok {
++		return res, nil
++	}
++	login, actions, err := g.userActions(ctx)
++	if err != nil {
++		log.DefaultLogger.Warn("MCP permission check failed, listing no tools", "user", login, "err", err)
++		list.Tools = nil
++		return list, nil
++	}
++	list.Tools = slices.DeleteFunc(list.Tools, func(t *mcpsdk.Tool) bool {
++		missing, declared := g.missing(t.Name, actions)
++		return !declared || len(missing) > 0
++	})
++	return list, nil
++}
++
++// checkCall returns an error result when the user may not call the tool, or
++// nil when the call may proceed.
++func (g *permissionGate) checkCall(ctx context.Context, tool string) *mcpsdk.CallToolResult {
++	login, actions, err := g.userActions(ctx)
++	if err != nil {
++		log.DefaultLogger.Warn("MCP permission check failed", "tool", tool, "user", login, "err", err)
++		return toolError("Could not check your Grafana permissions for this tool, so it was not run.")
++	}
++	missing, declared := g.missing(tool, actions)
++	if !declared {
++		return toolError(fmt.Sprintf("Tool %q does not declare the Grafana permissions it needs, so it was not run.", tool))
++	}
++	if len(missing) > 0 {
++		log.DefaultLogger.Info("MCP tool call denied", "tool", tool, "user", login, "missing", missing)
++		return toolError(fmt.Sprintf("You don't have the Grafana permissions this tool needs: %s.", strings.Join(missing, ", ")))
++	}
++	return nil
++}
++
++func toolError(text string) *mcpsdk.CallToolResult {
++	return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: text}}}
++}
++
++// grafanaUserPermissions fetches a user's RBAC actions from Grafana with the
++// Grafana URL and service account token from the request context. The service
++// account needs users:read and users.permissions:read.
++func grafanaUserPermissions(client *http.Client) userPermissionsFetcher {
++	return func(ctx context.Context, login string, prefixes []string) (map[string]bool, error) {
++		cfg := mcpgrafana.GrafanaConfigFromContext(ctx)
++		if cfg.URL == "" || cfg.APIKey == "" {
++			return nil, fmt.Errorf("no Grafana URL or service account token in context")
++		}
++		base := strings.TrimSuffix(cfg.URL, "/")
++		get := func(path string, out any) error {
++			req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
++			if err != nil {
++				return err
++			}
++			req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
++			if cfg.OrgID > 0 {
++				req.Header.Set("X-Grafana-Org-Id", strconv.FormatInt(cfg.OrgID, 10))
++			}
++			resp, err := client.Do(req)
++			if err != nil {
++				return err
++			}
++			defer resp.Body.Close()
++			if resp.StatusCode != http.StatusOK {
++				return fmt.Errorf("GET %s: status %d", path, resp.StatusCode)
++			}
++			return json.NewDecoder(resp.Body).Decode(out)
++		}
++
++		var user struct {
++			ID int64 `json:"id"`
++		}
++		if err := get("/api/users/lookup?loginOrEmail="+url.QueryEscape(login), &user); err != nil {
++			return nil, fmt.Errorf("look up user: %w", err)
++		}
++		id := strconv.FormatInt(user.ID, 10)
++
++		// The search API needs an action filter; fetch each prefix concurrently.
++		// The response is keyed by user ID.
++		var (
++			mu       sync.Mutex
++			wg       sync.WaitGroup
++			firstErr error
++		)
++		actions := map[string]bool{}
++		for _, p := range prefixes {
++			wg.Add(1)
++			go func() {
++				defer wg.Done()
++				var byUser map[string]map[string][]string
++				err := get("/api/access-control/users/permissions/search?userId="+id+"&actionPrefix="+url.QueryEscape(p), &byUser)
++				mu.Lock()
++				defer mu.Unlock()
++				if err != nil {
++					if firstErr == nil {
++						firstErr = fmt.Errorf("search permissions: %w", err)
++					}
++					return
++				}
++				for action := range byUser[id] {
++					actions[action] = true
++				}
++			}()
++		}
++		wg.Wait()
++		if firstErr != nil {
++			return nil, firstErr
++		}
++		return actions, nil
++	}
++}
+diff --git a/packages/grafana-llm-app/pkg/mcp/permissions_test.go b/packages/grafana-llm-app/pkg/mcp/permissions_test.go
+new file mode 100644
+index 0000000..37895bd
+--- /dev/null
++++ b/packages/grafana-llm-app/pkg/mcp/permissions_test.go
+@@ -0,0 +1,287 @@
++package mcp
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/grafana/grafana-plugin-sdk-go/backend"
++	mcpgrafana "github.com/grafana/mcp-grafana/v2"
++	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// gatedTools are the tools used by the permission gate tests.
++func gatedTools() []mcpgrafana.Tool {
++	tool := func(name string, opts ...mcpgrafana.ToolOption) mcpgrafana.Tool {
++		t := &mcpsdk.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}
++		for _, o := range opts {
++			o(t)
++		}
++		return mcpgrafana.Tool{Tool: t}
++	}
++	return []mcpgrafana.Tool{
++		tool("read_dashboards", mcpgrafana.RequiresPermissions("dashboards:read")),
++		tool("write_dashboards", mcpgrafana.RequiresPermissions("dashboards:read", "dashboards:write")),
++		// The group/resource:verb action is only checked for on-behalf-of tokens.
++		tool("read_dashboards_apis", mcpgrafana.RequiresPermissions("dashboards:read", "dashboard.grafana.app/dashboards:get")),
++		tool("no_permissions", mcpgrafana.RequiresPermissions()),
++		tool("undeclared"),
++	}
++}
++
++type fakeFetcher struct {
++	actions map[string]map[string]bool // login -> actions
++	err     error
++	calls   atomic.Int32
++}
++
++func (f *fakeFetcher) fetch(_ context.Context, login string, _ []string) (map[string]bool, error) {
++	f.calls.Add(1)
++	if f.err != nil {
++		return nil, f.err
++	}
++	return f.actions[login], nil
++}
++
++// newGatedHandler returns an MCP HTTP handler serving gatedTools behind the gate.
++func newGatedHandler(t *testing.T, gate *permissionGate) http.Handler {
++	t.Helper()
++	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "test", Version: "0"}, nil)
++	for _, tool := range gatedTools() {
++		name := tool.Tool.Name
++		srv.AddTool(tool.Tool, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
++			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "ran " + name}}}, nil
++		})
++	}
++	srv.AddReceivingMiddleware(gate.middleware())
++	return mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, &mcpsdk.StreamableHTTPOptions{
++		Stateless: true, JSONResponse: true, DisableLocalhostProtection: true,
++	})
++}
++
++// requestCtx returns a context for a request by the given user (none if empty),
++// using service account auth, or on-behalf-of auth when obo is set.
++func requestCtx(login string, obo bool) context.Context {
++	cfg := mcpgrafana.GrafanaConfig{URL: "http://grafana.test", APIKey: "sa-token"}
++	if obo {
++		cfg = mcpgrafana.GrafanaConfig{URL: "http://grafana.test", AccessToken: "access", IDToken: "id"}
++	}
++	ctx := mcpgrafana.WithGrafanaConfig(context.Background(), cfg)
++	if login != "" {
++		ctx = backend.WithUser(ctx, &backend.User{Login: login})
++	}
++	return ctx
++}
++
++func rpc(t *testing.T, h http.Handler, ctx context.Context, msg string) json.RawMessage {
++	t.Helper()
++	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp/grafana", strings.NewReader(msg))
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Accept", "application/json, text/event-stream")
++	rec := httptest.NewRecorder()
++	h.ServeHTTP(rec, req)
++	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
++	var resp struct {
++		Result json.RawMessage `json:"result"`
++		Error  json.RawMessage `json:"error"`
++	}
++	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp), rec.Body.String())
++	require.Empty(t, resp.Error, rec.Body.String())
++	return resp.Result
++}
++
++func listTools(t *testing.T, h http.Handler, ctx context.Context) []string {
++	t.Helper()
++	var res struct {
++		Tools []struct{ Name string } `json:"tools"`
++	}
++	require.NoError(t, json.Unmarshal(rpc(t, h, ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &res))
++	names := make([]string, 0, len(res.Tools))
++	for _, tool := range res.Tools {
++		names = append(names, tool.Name)
++	}
++	return names
++}
++
++type callResult struct {
++	IsError bool
++	Text    string
++}
++
++func callTool(t *testing.T, h http.Handler, ctx context.Context, name string) callResult {
++	t.Helper()
++	var res struct {
++		IsError bool                    `json:"isError"`
++		Content []struct{ Text string } `json:"content"`
++	}
++	require.NoError(t, json.Unmarshal(rpc(t, h, ctx, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"`+name+`","arguments":{}}}`), &res))
++	require.Len(t, res.Content, 1)
++	return callResult{IsError: res.IsError, Text: res.Content[0].Text}
++}
++
++func TestNewPermissionGate(t *testing.T) {
++	g := newPermissionGate(gatedTools(), nil)
++	assert.Equal(t, []string{"dashboards:read"}, g.required["read_dashboards_apis"], "group/resource:verb actions are dropped")
++	assert.Empty(t, g.required["no_permissions"])
++	assert.NotContains(t, g.required, "undeclared")
++	assert.Equal(t, []string{"dashboards"}, g.prefixes)
++	assert.Equal(t, "alert", actionPrefix("alert.rules:read"))
++	assert.Equal(t, "grafana-irm-app", actionPrefix("grafana-irm-app.alert-groups:read"))
++}
++
++func TestPermissionGateFiltersToolsList(t *testing.T) {
++	f := &fakeFetcher{actions: map[string]map[string]bool{
++		"viewer": {"dashboards:read": true},
++		"editor": {"dashboards:read": true, "dashboards:write": true},
++	}}
++	h := newGatedHandler(t, newPermissionGate(gatedTools(), f.fetch))
++
++	assert.ElementsMatch(t, []string{"read_dashboards", "read_dashboards_apis", "no_permissions"}, listTools(t, h, requestCtx("viewer", false)))
++	assert.ElementsMatch(t, []string{"read_dashboards", "write_dashboards", "read_dashboards_apis", "no_permissions"}, listTools(t, h, requestCtx("editor", false)))
++	assert.ElementsMatch(t, []string{"no_permissions"}, listTools(t, h, requestCtx("nobody", false)), "a user without actions only gets tools that need none")
++}
++
++func TestPermissionGateChecksCalls(t *testing.T) {
++	f := &fakeFetcher{actions: map[string]map[string]bool{"viewer": {"dashboards:read": true}}}
++	h := newGatedHandler(t, newPermissionGate(gatedTools(), f.fetch))
++	ctx := requestCtx("viewer", false)
++
++	assert.Equal(t, callResult{Text: "ran read_dashboards"}, callTool(t, h, ctx, "read_dashboards"))
++	assert.Equal(t, callResult{Text: "ran read_dashboards_apis"}, callTool(t, h, ctx, "read_dashboards_apis"))
++	assert.Equal(t, callResult{Text: "ran no_permissions"}, callTool(t, h, ctx, "no_permissions"))
++
++	res := callTool(t, h, ctx, "write_dashboards")
++	assert.True(t, res.IsError)
++	assert.Contains(t, res.Text, "dashboards:write")
++
++	res = callTool(t, h, ctx, "undeclared")
++	assert.True(t, res.IsError)
++	assert.Contains(t, res.Text, "does not declare")
++}
++
++func TestPermissionGateFailsClosed(t *testing.T) {
++	t.Run("no user", func(t *testing.T) {
++		f := &fakeFetcher{}
++		h := newGatedHandler(t, newPermissionGate(gatedTools(), f.fetch))
++		assert.Empty(t, listTools(t, h, requestCtx("", false)))
++		assert.True(t, callTool(t, h, requestCtx("", false), "no_permissions").IsError)
++		assert.Zero(t, f.calls.Load())
++	})
++	t.Run("permission lookup fails", func(t *testing.T) {
++		f := &fakeFetcher{err: errors.New("boom")}
++		h := newGatedHandler(t, newPermissionGate(gatedTools(), f.fetch))
++		assert.Empty(t, listTools(t, h, requestCtx("viewer", false)))
++		res := callTool(t, h, requestCtx("viewer", false), "read_dashboards")
++		assert.True(t, res.IsError)
++		assert.Contains(t, res.Text, "Could not check")
++	})
++}
++
++func TestPermissionGateSkipsOnBehalfOfAuth(t *testing.T) {
++	f := &fakeFetcher{}
++	h := newGatedHandler(t, newPermissionGate(gatedTools(), f.fetch))
++	ctx := requestCtx("viewer", true)
++
++	assert.Len(t, listTools(t, h, ctx), len(gatedTools()))
++	assert.Equal(t, callResult{Text: "ran write_dashboards"}, callTool(t, h, ctx, "write_dashboards"))
++	assert.Zero(t, f.calls.Load(), "Grafana checks on-behalf-of requests itself")
++}
++
++func TestPermissionGateCachesPerUser(t *testing.T) {
++	f := &fakeFetcher{actions: map[string]map[string]bool{"viewer": {"dashboards:read": true}}}
++	g := newPermissionGate(gatedTools(), f.fetch)
++	now := time.Unix(0, 0)
++	g.now = func() time.Time { return now }
++	h := newGatedHandler(t, g)
++
++	callTool(t, h, requestCtx("viewer", false), "read_dashboards")
++	listTools(t, h, requestCtx("viewer", false))
++	assert.EqualValues(t, 1, f.calls.Load())
++
++	callTool(t, h, requestCtx("other", false), "read_dashboards")
++	assert.EqualValues(t, 2, f.calls.Load(), "each user is fetched separately")
++
++	now = now.Add(permissionCacheTTL + time.Second)
++	callTool(t, h, requestCtx("viewer", false), "read_dashboards")
++	assert.EqualValues(t, 3, f.calls.Load(), "expired entries are fetched again")
++}
++
++func TestGrafanaUserPermissions(t *testing.T) {
++	var searches atomic.Int32
++	grafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Header.Get("Authorization") != "Bearer sa-token" {
++			w.WriteHeader(http.StatusUnauthorized)
++			return
++		}
++		switch r.URL.Path {
++		case "/api/users/lookup":
++			assert.Equal(t, "viewer@example.com", r.URL.Query().Get("loginOrEmail"))
++			_, _ = w.Write([]byte(`{"id":7}`))
++		case "/api/access-control/users/permissions/search":
++			searches.Add(1)
++			assert.Equal(t, "7", r.URL.Query().Get("userId"))
++			// Grafana may return other users too: only user 7's actions count.
++			switch r.URL.Query().Get("actionPrefix") {
++			case "dashboards":
++				_, _ = w.Write([]byte(`{"7":{"dashboards:read":["dashboards:*"]},"1":{"dashboards:write":["dashboards:*"]}}`))
++			case "folders":
++				_, _ = w.Write([]byte(`{"7":{"folders:read":["folders:*"]}}`))
++			default:
++				_, _ = w.Write([]byte(`{}`))
++			}
++		default:
++			w.WriteHeader(http.StatusNotFound)
++		}
++	}))
++	defer grafana.Close()
++
++	fetch := grafanaUserPermissions(grafana.Client())
++	ctx := mcpgrafana.WithGrafanaConfig(context.Background(), mcpgrafana.GrafanaConfig{URL: grafana.URL + "/", APIKey: "sa-token"})
++	actions, err := fetch(ctx, "viewer@example.com", []string{"dashboards", "folders", "alert"})
++	require.NoError(t, err)
++	assert.Equal(t, map[string]bool{"dashboards:read": true, "folders:read": true}, actions)
++	assert.EqualValues(t, 3, searches.Load())
++
++	_, err = fetch(mcpgrafana.WithGrafanaConfig(context.Background(), mcpgrafana.GrafanaConfig{URL: grafana.URL, APIKey: "wrong"}), "viewer@example.com", []string{"dashboards"})
++	assert.Error(t, err)
++	_, err = fetch(context.Background(), "viewer@example.com", []string{"dashboards"})
++	assert.Error(t, err, "no Grafana config in context")
++}
++
++func TestLiveServerPassesUserToTools(t *testing.T) {
++	m, err := New(Settings{IsToolsetEnabled: func(Toolset) bool { return false }}, "test")
++	require.NoError(t, err)
++	t.Cleanup(m.Close)
++	mcpsdk.AddTool(m.Server, &mcpsdk.Tool{Name: "whoami"}, func(ctx context.Context, _ *mcpsdk.CallToolRequest, _ struct{}) (*mcpsdk.CallToolResult, any, error) {
++		login := ""
++		if u := backend.UserFromContext(ctx); u != nil {
++			login = u.Login
++		}
++		return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: login}}}, nil, nil
++	})
++	rec := packetRecorder{packets: make(chan *backend.StreamPacket, 10)}
++	streamCtx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	go func() {
++		_ = m.LiveServer.HandleStream(streamCtx, &backend.RunStreamRequest{Path: "mcp/2/subscribe"}, backend.NewStreamSender(rec))
++	}()
++
++	msg := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`
++	require.Eventually(t, func() bool {
++		err = m.LiveServer.HandleMessage(grafanaCtx(), &backend.PublishStreamRequest{
++			Path: "mcp/2/publish", Data: json.RawMessage(msg),
++			PluginContext: backend.PluginContext{User: &backend.User{Login: "alice"}},
++		})
++		return err != ErrStreamNotFound
++	}, time.Second, 10*time.Millisecond)
++	require.NoError(t, err)
++	assert.Contains(t, string((<-rec.packets).Data), `"text":"alice"`)
++}
+diff --git a/packages/grafana-llm-app/pkg/plugin/app.go b/packages/grafana-llm-app/pkg/plugin/app.go
+index a968f28..8dcebe3 100644
+--- a/packages/grafana-llm-app/pkg/plugin/app.go
++++ b/packages/grafana-llm-app/pkg/plugin/app.go
+@@ -109,6 +109,9 @@ func NewApp(ctx context.Context, appSettings backend.AppInstanceSettings) (insta
+ 			IsGrafanaCloud:      app.settings.EnableGrafanaManagedLLM,
+ 			Tenant:              app.settings.Tenant,
+ 			IsToolsetEnabled:    app.settings.MCP.Toolsets.IsEnabled,
++			// Grafana Cloud uses on-behalf-of auth, where Grafana checks the
++			// user's permissions itself, so the gate only acts on SA-token requests.
++			EnforceUserPermissions: app.settings.MCP.UserPermissionsEnforced(),
+ 		}
+ 		app.mcpServer, err = mcp.New(mcpSettings, PluginVersion)
+ 		if err != nil {
+diff --git a/packages/grafana-llm-app/pkg/plugin/settings.go b/packages/grafana-llm-app/pkg/plugin/settings.go
+index 407caf3..0bff67b 100644
+--- a/packages/grafana-llm-app/pkg/plugin/settings.go
++++ b/packages/grafana-llm-app/pkg/plugin/settings.go
+@@ -187,6 +187,16 @@ type MCPSettings struct {
+ 	// Nil (omitted) fields fall back to the plugin default for that toolset;
+ 	// see mcp.IsDefaultEnabled. Set to false to disable.
+ 	Toolsets MCPToolsets `json:"toolsets"`
++	// EnforceUserPermissions limits MCP tools to the signed-in user's own
++	// Grafana permissions when tools run with the plugin's service account
++	// (outside Grafana Cloud). Nil (omitted) means enabled.
++	EnforceUserPermissions *bool `json:"enforceUserPermissions"`
++}
++
++// UserPermissionsEnforced reports whether MCP tools are limited to the
++// signed-in user's permissions. It defaults to true.
++func (s MCPSettings) UserPermissionsEnforced() bool {
++	return s.EnforceUserPermissions == nil || *s.EnforceUserPermissions
+ }
+ 
+ // A nil pointer means the toolset uses its default (mcp.IsDefaultEnabled); a
+diff --git a/packages/grafana-llm-app/pkg/plugin/settings_test.go b/packages/grafana-llm-app/pkg/plugin/settings_test.go
+index 05f8c75..3780878 100644
+--- a/packages/grafana-llm-app/pkg/plugin/settings_test.go
++++ b/packages/grafana-llm-app/pkg/plugin/settings_test.go
+@@ -814,3 +814,23 @@ func TestLoadSettingsRequestTimeout(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestMCPUserPermissionsEnforcedByDefault(t *testing.T) {
++	for _, tc := range []struct {
++		jsonData string
++		want     bool
++	}{
++		{`{}`, true},
++		{`{"mcp":{}}`, true},
++		{`{"mcp":{"enforceUserPermissions":true}}`, true},
++		{`{"mcp":{"enforceUserPermissions":false}}`, false},
++	} {
++		settings, err := loadSettings(backend.AppInstanceSettings{JSONData: []byte(tc.jsonData)})
++		if err != nil {
++			t.Fatalf("loadSettings(%s) failed: %s", tc.jsonData, err)
++		}
++		if got := settings.MCP.UserPermissionsEnforced(); got != tc.want {
++			t.Errorf("UserPermissionsEnforced() for %s = %v, want %v", tc.jsonData, got, tc.want)
++		}
++	}
++}
+diff --git a/packages/grafana-llm-app/pkg/plugin/stream_test.go b/packages/grafana-llm-app/pkg/plugin/stream_test.go
+index 3a57000..cd0a566 100644
+--- a/packages/grafana-llm-app/pkg/plugin/stream_test.go
++++ b/packages/grafana-llm-app/pkg/plugin/stream_test.go
+@@ -253,9 +253,13 @@ func TestRunStreamMCP(t *testing.T) {
+ 	}))
+ 
+ 	// Initialize app (need to set OpenAISettings:URL in here)
++	// This test covers the Live stream plumbing against a mock Grafana that
++	// expects a single request, so it turns off the user permission check
++	// (covered by pkg/mcp/permissions_test.go), which would look up the user.
++	enforce := false
+ 	settings := Settings{
+ 		OpenAI: OpenAISettings{Provider: ProviderTypeOpenAI},
+-		MCP:    MCPSettings{Disabled: false},
++		MCP:    MCPSettings{Disabled: false, EnforceUserPermissions: &enforce},
+ 	}
+ 
+ 	jsonData, err := json.Marshal(settings)
+-- 
+2.53.0
+

@@ -19,7 +19,8 @@ browser ──HTTPS──> Lightsail LB ──HTTP:3000──> grafana/grafana c
 |---|---|
 | Dashboards, folders, users, alert rules, contact points, playlists, public dashboards | `grafana` database on the RDS instance `hamama-smart`, owned by the `grafana_app` role |
 | Sensor data the dashboards query | `postgres` database on the same RDS instance, read with the `grafana` role |
-| Container config (image tag, env) | `GrafanaContainer` in `template.yaml` |
+| Container config (env) | `GrafanaContainer` in `template.yaml` |
+| Image (Grafana version, plugins, LLM plugin patch) | `grafana/`, `.github/scripts/build-grafana-image.sh` |
 | Secrets | GitHub secrets `GRAFANA_DB_PASSWORD`, `GRAFANA_ADMIN_PASSWORD` |
 
 The container keeps nothing on disk, so it can be redeployed or replaced at any time. Backups of
@@ -29,11 +30,11 @@ Dashboards are edited in the Grafana UI as before; they are **not** provisioned 
 
 ## Common changes
 
-- **Upgrade Grafana:** bump `Image: grafana/grafana:<version>` in `template.yaml` and deploy.
+- **Upgrade Grafana:** bump the `FROM` line in `grafana/Dockerfile` and deploy.
   Grafana migrates its database schema on startup.
 - **More CPU/RAM:** change `Power` (`micro` = 1 GB / 0.25 vCPU, $10/mo; `small` = 1 GB / 0.5 vCPU,
   $15/mo; `medium` = 2 GB / 1 vCPU, $40/mo).
-- **Add a plugin:** append it to `GF_PLUGINS_PREINSTALL_SYNC` (comma-separated).
+- **Add a plugin:** add it to `build-grafana-image.sh`, pinned by version and SHA-256.
 - **Admin password:** `GRAFANA_ADMIN_PASSWORD` is only applied when Grafana starts on an empty
   database. To change it afterwards use the Grafana UI (or `grafana cli admin reset-admin-password`).
 
@@ -45,9 +46,25 @@ can search dashboards, run queries and read alerts. It runs on the
 OpenRouter's OpenAI-compatible API. Grafana Assistant itself can't be used here because it only
 works through Grafana Cloud and has no bring-your-own-model option.
 
-- Both plugins are pinned in `GF_PLUGINS_PREINSTALL_SYNC`. Graft isn't in the Grafana catalog, so
-  it's installed from its GitHub release zip. It is unsigned, and
-  `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly `vikshana-graft-app`.
+- **Image:** the container runs a custom image ([`grafana/Dockerfile`](../grafana/Dockerfile)) with
+  Infinity, the LLM plugin and Graft baked in. The deploy workflow builds it with
+  [`build-grafana-image.sh`](../.github/scripts/build-grafana-image.sh), where every plugin is pinned
+  and checked by SHA-256, and pushes it to the `hamama-grafana` registry. Nothing is downloaded when
+  the container starts.
+- **The LLM plugin is patched.** Outside Grafana Cloud, its MCP tools call Grafana with the plugin's
+  own managed service account, so without the patch every signed-in user (even a Viewer) would get
+  that account's permissions: creating data sources, writing alert rules, and so on.
+  [`grafana/patches/grafana-llm-app-user-permissions.patch`](../grafana/patches/grafana-llm-app-user-permissions.patch)
+  limits the tools to the **signed-in user's own Grafana permissions**: Viewers only get read tools,
+  and Editors can't touch data sources. The build applies it to upstream `v1.3.0` and rebuilds the
+  backend. Upstream PR: <https://github.com/grafana/grafana-llm-app/pull/1103>. Once that's
+  released, drop the patch and use the official build.
+- **Unsigned plugins:** rebuilding the backend breaks the LLM plugin's signature, and Graft is
+  unsigned, so `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly those two IDs.
+- **Managed service account:** `GF_AUTH_MANAGED_SERVICE_ACCOUNTS_ENABLED` plus the
+  `externalServiceAccounts` feature toggle give the LLM plugin the account its tools use. Grafana
+  keeps that account disabled until the plugin is enabled through its settings, which the deploy
+  step does.
 - The deploy workflow configures both plugins after `sam deploy`
   ([`configure-grafana-llm.sh`](../.github/scripts/configure-grafana-llm.sh)): the LLM plugin
   uses OpenRouter with the **same `OPENROUTER_API_KEY` as the server**, and has the Grafana MCP
@@ -57,10 +74,14 @@ works through Grafana Cloud and has no bring-your-own-model option.
   repo variables `GRAFANA_LLM_BASE_MODEL` / `GRAFANA_LLM_LARGE_MODEL`. Changes made to these two
   plugins' settings in the UI are overwritten on the next deploy. The step also fails the deploy if
   OpenRouter rejects the key or a model.
-- Graft acts with the logged-in user's permissions (Editors can change dashboards through it).
-  Prompts and any query results it reads are sent to OpenRouter and the chosen model.
-- To upgrade Graft, bump both the version and the release URL in `GF_PLUGINS_PREINSTALL_SYNC`.
-  Review the release first, since it's unsigned.
+- **Data sent out:** prompts, and any query results the chat reads, go to OpenRouter and the chosen
+  model. The sensor data source uses the read-only `grafana` Postgres role, so even SQL tools can't
+  change readings.
+- **Upgrading a plugin:** bump its version and SHA-256 in `build-grafana-image.sh`. Review Graft
+  releases before upgrading, since it's unsigned. For the LLM plugin, check that the patch still
+  applies, or drop it once upstream has the fix.
+- **Known Graft issue:** Graft's own settings page can't list the tools (its backend tries to forward
+  the user's session, which Grafana doesn't pass to plugins). The chat itself isn't affected.
 
 ## One-time database setup
 

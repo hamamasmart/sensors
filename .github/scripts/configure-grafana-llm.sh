@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Configure Grafana's AI plugins after `sam deploy`:
 #   - grafana-llm-app → OpenRouter (OpenAI-compatible API), using the same
-#     OPENROUTER_API_KEY the server uses, with the Grafana MCP tools enabled.
+#     OPENROUTER_API_KEY the server uses, with the Grafana MCP tools enabled
+#     and limited to each user's own permissions (patched plugin, see
+#     build-grafana-image.sh). Enabling the plugin through its settings is also
+#     what activates its managed service account.
 #   - vikshana-graft-app (Graft AI assistant) → enabled.
 # Plugin settings live in Grafana's database, so they can't be set from
 # template.yaml; this script sets them through Grafana's HTTP API on every
@@ -45,7 +48,7 @@ jq -n --arg key "${OPENROUTER_API_KEY}" --arg base "${base_model}" --arg large "
     provider: "custom",
     openAI: { url: "https://openrouter.ai/api" },
     models: { default: "base", mapping: { base: $base, large: $large } },
-    mcp: { disabled: false }
+    mcp: { disabled: false, enforceUserPermissions: true }
   },
   secureJsonData: { openAIKey: $key }
 }' | api POST /api/plugins/grafana-llm-app/settings body >/dev/null

@@ -80,6 +80,14 @@ jobs:
         # cargo-lambda cross-compiles the scraper to arm64 via zig.
         uses: mlugg/setup-zig@v2
 
+      - name: Install Go
+        # Builds the patched Grafana LLM app backend for the Grafana image
+        # (version from upstream grafana-llm-app's go.mod).
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.3"
+          cache: false
+
       - name: Install AWS SAM CLI
         uses: aws-actions/setup-sam@v3
 
@@ -158,9 +166,31 @@ jobs:
           echo "image_uri=${image_uri}" >> "$GITHUB_ENV"
           echo "Pushed ${image_uri}"
 
+      - name: Build Grafana image
+        # grafana/grafana + pinned plugins, incl. the LLM app with the user
+        # permission patch (grafana/patches/). See the script header.
+        run: .github/scripts/build-grafana-image.sh
+
+      - name: Push Grafana image to Lightsail
+        run: |
+          push_log=$(aws lightsail push-container-image \
+            --service-name hamama-grafana \
+            --label grafana \
+            --image grafana:latest 2>&1)
+          echo "$push_log"
+          grafana_image_uri=$(printf '%s\n' "$push_log" \
+            | grep -oE ':hamama-grafana\.grafana\.[0-9]+' | tail -1 || true)
+          if [ -z "$grafana_image_uri" ]; then
+            echo "::error::Failed to parse Grafana image URI from push-container-image output" >&2
+            exit 1
+          fi
+          echo "grafana_image_uri=${grafana_image_uri}" >> "$GITHUB_ENV"
+          echo "Pushed ${grafana_image_uri}"
+
       - name: Deploy (sam deploy)
         env:
           IMAGE_URI: ${{ env.image_uri }}
+          GRAFANA_IMAGE_URI: ${{ env.grafana_image_uri }}
         run: .github/scripts/sam-deploy.sh "${IMAGE_URI}"
 
       - name: Configure Grafana AI (LLM plugin → OpenRouter, Graft)
