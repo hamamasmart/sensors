@@ -48,9 +48,14 @@ works through Grafana Cloud and has no bring-your-own-model option.
 - Both plugins are pinned in `GF_PLUGINS_PREINSTALL_SYNC`. Graft isn't in the Grafana catalog, so
   it's installed from its GitHub release zip. It is unsigned, and
   `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly `vikshana-graft-app`.
-- The OpenRouter key and model choice are set in the UI (**Administration → Plugins → Grafana
-  LLM**: *Use OpenAI-compatible API*, URL `https://openrouter.ai/api/v1`, then the base/large model
-  mappings). They're stored in Grafana's database, not in this repo.
+- The deploy workflow configures both plugins after `sam deploy`
+  ([`configure-grafana-llm.sh`](../.github/scripts/configure-grafana-llm.sh)): the LLM plugin
+  uses OpenRouter with the **same `OPENROUTER_API_KEY` as the server**, and has the Grafana MCP
+  tools enabled. Models default to `anthropic/claude-haiku-5.5` (base) and
+  `anthropic/claude-sonnet-5.5` (large, used for deep research). Override them with the GitHub
+  repo variables `GRAFANA_LLM_BASE_MODEL` / `GRAFANA_LLM_LARGE_MODEL`. Changes made to these two
+  plugins' settings in the UI are overwritten on the next deploy. The step also fails the deploy if
+  OpenRouter rejects the key or a model.
 - Graft acts with the logged-in user's permissions (Editors can change dashboards through it).
   Prompts and any query results it reads are sent to OpenRouter and the chosen model.
 - To upgrade Graft, bump both the version and the release URL in `GF_PLUGINS_PREINSTALL_SYNC`.

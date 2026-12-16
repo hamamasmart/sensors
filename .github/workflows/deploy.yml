@@ -162,3 +162,13 @@ jobs:
         env:
           IMAGE_URI: ${{ env.image_uri }}
         run: .github/scripts/sam-deploy.sh "${IMAGE_URI}"
+
+      - name: Configure Grafana AI (LLM plugin → OpenRouter, Graft)
+        # Plugin settings live in Grafana's DB, not the template, so they're
+        # applied over Grafana's HTTP API. Reuses the server's
+        # OPENROUTER_API_KEY. Override models with the GRAFANA_LLM_BASE_MODEL /
+        # GRAFANA_LLM_LARGE_MODEL repo variables (OpenRouter model IDs).
+        env:
+          GRAFANA_LLM_BASE_MODEL: ${{ vars.GRAFANA_LLM_BASE_MODEL }}
+          GRAFANA_LLM_LARGE_MODEL: ${{ vars.GRAFANA_LLM_LARGE_MODEL }}
+        run: .github/scripts/configure-grafana-llm.sh
