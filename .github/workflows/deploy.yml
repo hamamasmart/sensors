@@ -92,7 +92,7 @@ jobs:
         # Builds our Grafana assistant plugin for the Grafana image.
         uses: actions/setup-node@v7
         with:
-          node-version-file: grafana/plugins/hamama-assistant-app/.nvmrc
+          node-version-file: grafana/plugins/grafana-assistant-app/.nvmrc
 
       - name: Install AWS SAM CLI
         uses: aws-actions/setup-sam@v3

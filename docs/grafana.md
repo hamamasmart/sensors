@@ -30,47 +30,51 @@ Dashboards are edited in the Grafana UI as before; they are **not** provisioned 
 
 ## Common changes
 
-- **Upgrade Grafana:** bump `GRAFANA_IMAGE` in `.github/scripts/build-grafana-image.sh` and deploy.
-  If the build fails at the extension sidebar step, the new Grafana changed its allow-list; adapt
-  `grafana/patches/extension-sidebar-allowlist.py`.
-  Grafana migrates its database schema on startup.
+- **Upgrade Grafana:** bump `GRAFANA_IMAGE` in `.github/scripts/build-grafana-image.sh` (and in
+  `grafana/dev/up.sh`), try it locally (below), then deploy. Grafana migrates its database schema on
+  startup. Check [`assistant-contract.md`](assistant-contract.md) against the new version's
+  `@grafana/assistant` SDK.
 - **More CPU/RAM:** change `Power` (`micro` = 1 GB / 0.25 vCPU, $10/mo; `small` = 1 GB / 0.5 vCPU,
   $15/mo; `medium` = 2 GB / 1 vCPU, $40/mo).
 - **Add a plugin:** add it to `build-grafana-image.sh`, pinned by version and SHA-256.
 - **Admin password:** `GRAFANA_ADMIN_PASSWORD` is only applied when Grafana starts on an empty
   database. To change it afterwards use the Grafana UI (or `grafana cli admin reset-admin-password`).
 
-## AI assistant (Hamama Assistant + OpenRouter)
+## AI assistant (our Grafana Assistant replacement + OpenRouter)
 
-Our own Grafana app plugin, **Hamama Assistant**
-([`grafana/plugins/hamama-assistant-app`](../grafana/plugins/hamama-assistant-app/README.md)), gives
-Grafana an AI chat (sidebar → **Assistant**). It can search dashboards, explore and query the Postgres
-sensor data with SQL, read alerts, and edit dashboards after asking for confirmation. It runs on the
-[Grafana LLM plugin](https://grafana.com/grafana/plugins/grafana-llm-app/), which is pointed at
-OpenRouter's OpenAI-compatible API. Grafana Assistant itself can't be used here, because it only works
-through Grafana Cloud and has no bring-your-own-model option. We tried Graft first, but its tooling is
-built for Prometheus/Loki and couldn't use the Postgres SQL tools, so we replaced it.
+[`grafana/plugins/grafana-assistant-app`](../grafana/plugins/grafana-assistant-app/README.md) is our own
+plugin that **uses the official Grafana Assistant plugin ID** (`grafana-assistant-app`) and implements
+the contract Grafana and other plugins use to talk to the Assistant, with our own model provider
+(OpenRouter). Grafana's own Assistant can't be used here: it only works through Grafana Cloud and has
+no bring-your-own-model option. Everything Grafana offers "the Assistant" therefore works with ours: the
+docked side chat, "Search with Grafana Assistant" in the search box, the dashboard landing prompt,
+inline AI text generation, and live dashboard editing. The full list, with what's implemented and
+what's Cloud-only, is in [`assistant-contract.md`](assistant-contract.md). It's built only from public
+sources (Grafana's AGPL code and the Apache-2.0 `@grafana/assistant` SDK); no code, prompts or assets
+come from Grafana's proprietary plugin. Its display name is **Hamama Assistant**. (We tried Graft
+first, but its tooling is built for Prometheus/Loki and couldn't use the Postgres SQL tools.)
 
 - **Where it appears:**
-  - **Side chat on every page:** the ✦ button in the top bar docks it next to the current page (it
-    can be resized, floated or moved to the left).
-  - **Full page:** sidebar → More apps → Hamama Assistant.
-  - **Panel menu:** Extensions → **Ask Hamama Assistant** opens the side chat about that panel.
-  - **Command palette:** Ctrl/Cmd+K → Ask Hamama Assistant.
-
-  The side chat knows which dashboard or panel you're on and attaches it as a removable context chip.
-  Both views share one conversation, and history is kept per user in the browser.
-- **Grafana frontend patch:** Grafana only lets its own plugins (e.g. Grafana Assistant) dock in the
-  extension sidebar; the list is hard-coded in the frontend bundle. The image build adds our plugin
-  ID to that list and updates the bundle's integrity hash
-  ([`grafana/patches/extension-sidebar-allowlist.py`](../grafana/patches/extension-sidebar-allowlist.py)).
-  It requires an exact single match, so a Grafana upgrade that changes the list fails the build instead
-  of silently dropping the side chat.
-- **Image:** the container runs a custom image ([`grafana/Dockerfile`](../grafana/Dockerfile)) with
-  Infinity, the LLM plugin and Hamama Assistant baked in. Hamama Assistant is built from source in the same script. The deploy workflow builds it with
-  [`build-grafana-image.sh`](../.github/scripts/build-grafana-image.sh), where every plugin is pinned
-  and checked by SHA-256, and pushes it to the `hamama-grafana` registry. Nothing is downloaded when
-  the container starts.
+  - **Side chat on every page:** the ✦ button in the top bar docks it next to the current page (resize,
+    float, or move it to the left). It knows the dashboard or panel you're on.
+  - **Full page:** sidebar → More apps → Hamama Assistant (`/a/grafana-assistant-app/chat`).
+  - **Panel menu:** Extensions → **Ask Assistant**.
+  - **Search box (Ctrl/Cmd+K):** "Search with Grafana Assistant" when nothing matches.
+- **What it can do:** search dashboards, explore and query the Postgres sensor data with SQL, read
+  alerts, build dashboards (and open them when done), and edit the open dashboard live through
+  Grafana's Dashboard Mutation API without saving. It asks first only before changes that are hard to
+  undo. It replies in the language of your last message.
+- **Settings:**
+  - **Admins:** plugin page → Configuration: provider URL and API key (stored encrypted, never sent to
+    browsers), the **models users can pick**, the default model and **reasoning effort**, and
+    **organization rules** added to every conversation.
+  - **Everyone:** the chat's ⚙ view for **personal rules** (stored in Grafana per user); the composer
+    for model, mode and reasoning effort (off / low / medium / high) per conversation.
+- **Backend:** a small Go backend proxies model calls to the provider, so the key stays on the server
+  and only admin-allowed models and efforts can be used. It also answers the Assistant SDK's endpoints
+  (usage limits, terms); Grafana Cloud-only endpoints (investigations, durable agents) answer `501`.
+- **Grafana tools** come from the [Grafana LLM plugin](https://grafana.com/grafana/plugins/grafana-llm-app/)'s
+  MCP server, filtered to the data sources and apps this Grafana actually has.
 - **The LLM plugin is patched.** Outside Grafana Cloud, its MCP tools call Grafana with the plugin's
   own managed service account, so without the patch every signed-in user (even a Viewer) would get
   that account's permissions: creating data sources, writing alert rules, and so on.
@@ -78,29 +82,50 @@ built for Prometheus/Loki and couldn't use the Postgres SQL tools, so we replace
   limits the tools to the **signed-in user's own Grafana permissions**: Viewers only get read tools,
   and Editors can't touch data sources. The build applies it to upstream `v1.3.0` and rebuilds the
   backend. Upstream PR: <https://github.com/grafana/grafana-llm-app/pull/1103>. Once that's
-  released, drop the patch and use the official build.
-- **Unsigned plugins:** rebuilding the backend breaks the LLM plugin's signature, and our plugin
-  isn't signed, so `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly those two IDs.
+  released, drop the patch and use the official build. Edits made through tools are recorded as the
+  plugin's service account (`extsvc-grafana-llm-app`); live dashboard edits are made in the user's
+  browser as that user.
+- **Image:** the container runs a custom image ([`grafana/Dockerfile`](../grafana/Dockerfile)) with
+  Infinity, the patched LLM plugin and our assistant baked in, built by
+  [`build-grafana-image.sh`](../.github/scripts/build-grafana-image.sh) (downloads pinned and checked by
+  SHA-256) and pushed to the `hamama-grafana` registry. Nothing is downloaded when the container starts.
+  Grafana itself is not patched.
+- **Unsigned plugins:** rebuilding the LLM plugin's backend breaks its signature, and our plugin isn't
+  signed, so `GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS` allows exactly those two IDs.
+- **No plugin installs from the UI:** `GF_PLUGINS_PLUGIN_ADMIN_ENABLED=false` and
+  `GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false`. Since ours shares the official ID, the plugin catalog
+  would otherwise offer to "update" it to Grafana's proprietary plugin. The catalog page may still
+  show grafana.com's description of the official plugin; that's cosmetic.
 - **Managed service account:** `GF_AUTH_MANAGED_SERVICE_ACCOUNTS_ENABLED` plus the
   `externalServiceAccounts` feature toggle give the LLM plugin the account its tools use. Grafana
   keeps that account disabled until the plugin is enabled through its settings, which the deploy
   step does.
-- The deploy workflow configures both plugins after `sam deploy`
-  ([`configure-grafana-llm.sh`](../.github/scripts/configure-grafana-llm.sh)): the LLM plugin
-  uses OpenRouter with the **same `OPENROUTER_API_KEY` as the server**, and has the Grafana MCP
-  tools enabled. Both models (base for everyday chat, large for deep research) default to
-  `deepseek/deepseek-v4.1-flash-1214` (tool calling, $0.15/M in, $0.60/M out). Its `:batch`
-  variant has no tool calling, so don't use it. Override them with the GitHub
-  repo variables `GRAFANA_LLM_BASE_MODEL` / `GRAFANA_LLM_LARGE_MODEL`. Changes made to these two
-  plugins' settings in the UI are overwritten on the next deploy. The step also fails the deploy if
-  OpenRouter rejects the key or a model.
+- **Deploy step** ([`configure-grafana-llm.sh`](../.github/scripts/configure-grafana-llm.sh)), after
+  `sam deploy`:
+  - points the LLM plugin at OpenRouter with the **same `OPENROUTER_API_KEY` as the server**, with the
+    MCP tools on, and fails the deploy if OpenRouter rejects the key or a model;
+  - sets our assistant's API key from the same secret, and on the first deploy seeds its model list
+    with `deepseek/deepseek-v4.1-flash-1214` (tool calling; its `:batch` variant has no tool calling)
+    and effort `low`. After that, **admin edits to models, defaults and org rules are kept**.
+  - `GRAFANA_LLM_BASE_MODEL` / `GRAFANA_LLM_LARGE_MODEL` (GitHub repo variables) override the LLM
+    plugin's models and the assistant's first seeded model.
 - **Data sent out:** prompts, and any query results the chat reads, go to OpenRouter and the chosen
   model. The sensor data source uses the read-only `grafana` Postgres role, so even SQL tools can't
   change readings.
 - **Upgrading a plugin:** bump its version and SHA-256 in `build-grafana-image.sh`. For the LLM
   plugin, check that the patch still applies, or drop it once upstream has the fix.
-- **Assistant settings:** behaviour (prompt, round limit, models) lives in the plugin source. Models
-  come from the LLM plugin: base for normal chat, large for the **Deep research** switch.
+
+### Developing the assistant locally
+
+Deploying to AWS takes ~15 minutes, so work against a local Grafana that runs the same image setup
+([`grafana/dev/`](../grafana/dev/README.md)):
+
+```bash
+OPENROUTER_API_KEY=... grafana/dev/up.sh   # Grafana 13.4 on http://127.0.0.1:3000 with all plugins
+cd grafana/plugins/grafana-assistant-app && npm run dev   # frontend watch build; reload the browser
+grafana/dev/backend.sh                     # after Go changes: rebuild backend, restart Grafana
+node grafana/dev/shot.mjs /d/<uid> out.png --open --ask "question"   # scripted screenshot
+```
 
 ## One-time database setup
 

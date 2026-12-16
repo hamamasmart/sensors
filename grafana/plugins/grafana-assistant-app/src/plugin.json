@@ -1,0 +1,108 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "Hamama Assistant",
+  "id": "grafana-assistant-app",
+  "backend": true,
+  "info": {
+    "keywords": [
+      "app",
+      "assistant",
+      "llm"
+    ],
+    "description": "AI assistant for dashboards and sensor data, with your own model provider.",
+    "author": {
+      "name": "Hamama"
+    },
+    "logos": {
+      "small": "img/logo.svg",
+      "large": "img/logo.svg"
+    },
+    "screenshots": [],
+    "version": "%VERSION%",
+    "updated": "%TODAY%"
+  },
+  "includes": [
+    {
+      "type": "page",
+      "name": "Assistant",
+      "path": "/a/%PLUGIN_ID%/chat",
+      "addToNav": true,
+      "defaultNav": true,
+      "icon": "ai-sparkle"
+    },
+    {
+      "type": "page",
+      "icon": "cog",
+      "name": "Configuration",
+      "path": "/plugins/%PLUGIN_ID%",
+      "role": "Admin",
+      "addToNav": true
+    }
+  ],
+  "dependencies": {
+    "grafanaDependency": ">=13.2.0",
+    "plugins": [
+      {
+        "type": "app",
+        "id": "grafana-llm-app",
+        "name": "Grafana LLM",
+        "version": "1.3.0"
+      }
+    ]
+  },
+  "extensions": {
+    "addedComponents": [
+      {
+        "targets": [
+          "grafana/extension-sidebar/v0-alpha"
+        ],
+        "title": "Grafana Assistant",
+        "description": "Chat about dashboards and data"
+      }
+    ],
+    "addedLinks": [
+      {
+        "targets": [
+          "grafana/extension-sidebar/v0-alpha"
+        ],
+        "title": "Grafana Assistant",
+        "description": "Chat about dashboards and data"
+      },
+      {
+        "targets": [
+          "grafana/dashboard/panel/menu"
+        ],
+        "title": "Ask Assistant",
+        "description": "Ask the assistant about this panel"
+      }
+    ],
+    "exposedComponents": [
+      {
+        "id": "grafana-assistant-app/standalone-prompt/v1",
+        "title": "Assistant prompt",
+        "description": "Prompt input that starts an assistant conversation"
+      },
+      {
+        "id": "grafana-assistant-app/grot-topic/v1",
+        "title": "Assistant topic",
+        "description": "Shows an assistant topic"
+      }
+    ],
+    "extensionPoints": [
+      {
+        "id": "grafana-assistant-app/callback/v0-alpha",
+        "title": "Assistant callbacks",
+        "description": "Functions the assistant can call"
+      },
+      {
+        "id": "grafana-assistant-app/extension/v1",
+        "title": "Assistant extensions",
+        "description": "Starters, skills, chits and prompt contributions for the assistant"
+      }
+    ],
+    "addedFunctions": []
+  },
+  "preload": true,
+  "executable": "gpx_assistant"
+}

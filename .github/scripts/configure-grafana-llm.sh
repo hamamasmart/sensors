@@ -5,11 +5,15 @@
 #     and limited to each user's own permissions (patched plugin, see
 #     build-grafana-image.sh). Enabling the plugin through its settings is also
 #     what activates its managed service account.
-#   - hamama-assistant-app (our AI assistant, grafana/plugins/) → enabled.
+#   - grafana-assistant-app (our Grafana Assistant replacement,
+#     grafana/plugins/grafana-assistant-app) → enabled, with the same
+#     OpenRouter key. Its model list, default model/effort and organization
+#     rules are only seeded on the first deploy; after that admins manage them
+#     on the plugin's Configuration page and deploys keep their edits.
 # Plugin settings live in Grafana's database, so they can't be set from
 # template.yaml; this script sets them through Grafana's HTTP API on every
-# deploy, so the repo is the source of truth (UI edits to these two plugins'
-# settings are overwritten on the next deploy).
+# deploy. The LLM plugin's settings and both API keys are owned by the repo
+# (UI edits to them are overwritten on the next deploy).
 #
 # Env: AWS_REGION, GRAFANA_ADMIN_PASSWORD, OPENROUTER_API_KEY
 #      GRAFANA_LLM_BASE_MODEL / GRAFANA_LLM_LARGE_MODEL (optional, OpenRouter model IDs;
@@ -37,7 +41,7 @@ for i in $(seq 1 40); do
   [ "$i" = 40 ] && { echo "::error::Grafana not healthy after 10 minutes" >&2; exit 1; }
   sleep 15
 done
-for p in grafana-llm-app hamama-assistant-app; do
+for p in grafana-llm-app grafana-assistant-app; do
   api GET "/api/plugins/${p}/settings" >/dev/null \
     || { echo "::error::Plugin ${p} is not installed (check GF_PLUGINS_PREINSTALL_SYNC)" >&2; exit 1; }
 done
@@ -54,9 +58,24 @@ jq -n --arg key "${OPENROUTER_API_KEY}" --arg base "${base_model}" --arg large "
 }' | api POST /api/plugins/grafana-llm-app/settings body >/dev/null
 echo "LLM plugin → OpenRouter (base=${base_model}, large=${large_model})"
 
-# Enable our assistant app so it shows up in the navigation.
-echo '{"enabled": true, "pinned": true}' | api POST /api/plugins/hamama-assistant-app/settings body >/dev/null
-echo "Hamama Assistant enabled"
+# Our assistant: keep whatever admins set (models, defaults, org rules) and
+# only fill in what's missing; the key always comes from the repo secret.
+current=$(api GET /api/plugins/grafana-assistant-app/settings | jq -c '.jsonData // {}')
+jq -n --argjson cur "${current}" --arg key "${OPENROUTER_API_KEY}" --arg model "${base_model}" '{
+  enabled: true, pinned: true,
+  jsonData: ({
+    providerUrl: "https://openrouter.ai/api/v1",
+    models: [{ id: $model, label: "DeepSeek V4.1 Flash", reasoning: true }],
+    defaultModel: $model,
+    defaultEffort: "low"
+  } + $cur),
+  secureJsonData: { apiKey: $key }
+}' | api POST /api/plugins/grafana-assistant-app/settings body >/dev/null
+echo "Assistant enabled: $(api GET /api/plugins/grafana-assistant-app/settings | jq -c '.jsonData | {models: [.models[].id], defaultModel, defaultEffort}')"
+assistant_health=$(api GET /api/plugins/grafana-assistant-app/health)
+echo "Assistant health: $(echo "${assistant_health}" | jq -c '{status, message}')"
+echo "${assistant_health}" | jq -e '.status == "OK"' >/dev/null \
+  || { echo "::error::Assistant plugin is not configured" >&2; exit 1; }
 
 # The LLM plugin's health check calls the provider with the configured key and
 # each mapped model. Its top-level status is always OK; the real result is in

@@ -237,17 +237,25 @@ Resources:
               - Variable: GF_DATE_FORMATS_DEFAULT_TIMEZONE
                 Value: Asia/Jerusalem
               # Plugins are baked into the image (pinned, checksums verified):
-              # Infinity (CSV from Google Sheets), the Grafana LLM app
-              # (OpenRouter + Grafana MCP tools, with a patch that limits tools
-              # to the signed-in user's own permissions) and our own AI chat,
-              # hamama-assistant-app (grafana/plugins/). Rebuilding the LLM app's
-              # backend breaks its signature, and our plugin isn't signed; allow
+              # Infinity (CSV from Google Sheets), the Grafana LLM app (Grafana
+              # MCP tools, patched to limit tools to each user's own permissions)
+              # and our Grafana Assistant replacement (grafana/plugins/
+              # grafana-assistant-app: official plugin ID, our own code, BYOK).
+              # The rebuilt LLM app backend and our plugin are unsigned; allow
               # exactly these two plugin IDs.
               - Variable: GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS
-                Value: grafana-llm-app,hamama-assistant-app
+                Value: grafana-llm-app,grafana-assistant-app
+              # Plugins come only from the image: no installing/updating from the
+              # UI. Our assistant shares the official Assistant's ID, so the
+              # catalog would otherwise offer to "update" it to Grafana's
+              # proprietary plugin (which needs Grafana Cloud).
+              - Variable: GF_PLUGINS_PLUGIN_ADMIN_ENABLED
+                Value: "false"
+              - Variable: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+                Value: "false"
               # Grafana preinstalls the Grafana Assistant onboarding app, which
-              # only promotes connecting to Grafana Cloud's Assistant;
-              # hamama-assistant-app is the assistant here. Disabled plugins are neither installed nor loaded.
+              # only promotes connecting to Grafana Cloud's Assistant; our
+              # grafana-assistant-app is the assistant here. Disabled plugins are neither installed nor loaded.
               - Variable: GF_PLUGINS_DISABLE_PLUGINS
                 Value: grafana-assistantonboarding-app
               # Give the LLM app its managed service account, which its MCP tools

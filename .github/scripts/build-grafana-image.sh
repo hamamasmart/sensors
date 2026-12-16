@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Build the Grafana image (tag grafana:latest) with its plugins baked in:
+#   - grafana-assistant-app: our Grafana Assistant replacement (BYOK), from
+#     grafana/plugins/grafana-assistant-app (frontend + Go backend), unsigned.
+#     It uses the official plugin ID so Grafana's own Assistant integrations
+#     use it (see docs/assistant-contract.md).
 #   - grafana-llm-app 1.3.0: the official release with its backend rebuilt from
 #     upstream v1.3.0 + grafana/patches/grafana-llm-app-user-permissions.patch,
 #     which limits MCP tools to the signed-in user's own Grafana permissions
 #     (upstream PR: https://github.com/grafana/grafana-llm-app/pull/1103).
 #     Rebuilding the backend breaks the plugin signature, so it runs unsigned.
-#   - hamama-assistant-app: our AI assistant (grafana/plugins/hamama-assistant-app),
-#     built from source here; unsigned.
 #   - yesoreyeram-infinity-datasource 4.1.9.
-# It also patches Grafana's frontend so hamama-assistant-app may dock in the
-# extension sidebar (grafana/patches/extension-sidebar-allowlist.py).
-# Every download is pinned by SHA-256. Needs go (version from the LLM app's
-# go.mod), node/npm (version from the assistant's .nvmrc), git, curl, unzip
-# and docker. Run from the repo root.
+# Every download is pinned by SHA-256. Needs go (version from go.mod), node/npm
+# (version from the assistant's .nvmrc), git, curl, unzip and docker.
+# Run from the repo root.
+#
+#   build-grafana-image.sh                      build the image
+#   build-grafana-image.sh --stage-plugins DIR  only put the LLM app and Infinity
+#                                               in DIR (for grafana/dev/up.sh)
 set -euo pipefail
 
 GRAFANA_IMAGE=grafana/grafana:13.4.0
@@ -24,6 +28,11 @@ INFINITY_ZIP_SHA256=b7d9e7219e26f655c9b03dc19c3d58bd2c4243c5b603956dab34c1c299c3
 repo_root=$(pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+stage_only=""
+if [ "${1:-}" = "--stage-plugins" ]; then
+  stage_only="${2:?usage: --stage-plugins DIR}"
+fi
 plugins="$work/context/plugins"
 mkdir -p "$plugins"
 
@@ -36,7 +45,6 @@ fetch() { # url sha256 dest
 fetch "https://grafana.com/api/plugins/grafana-llm-app/versions/${LLM_VERSION}/download?os=linux&arch=amd64" \
   "$LLM_ZIP_SHA256" "$work/llm.zip"
 unzip -q "$work/llm.zip" -d "$plugins"
-
 git clone -q --depth 1 --branch "v${LLM_VERSION}" https://github.com/grafana/grafana-llm-app.git "$work/llm-src"
 git -C "$work/llm-src" apply "$repo_root/grafana/patches/grafana-llm-app-user-permissions.patch"
 version="${LLM_VERSION}+userperms"
@@ -50,28 +58,27 @@ rm -f "$plugins/grafana-llm-app/MANIFEST.txt"
 # Only the linux/amd64 backend is needed (Lightsail is x86_64).
 find "$plugins/grafana-llm-app" -maxdepth 1 -name 'gpx_llm_*' ! -name 'gpx_llm_linux_amd64' -delete
 
-# --- Hamama Assistant (our plugin) -------------------------------------------
-(cd "$repo_root/grafana/plugins/hamama-assistant-app" && npm ci --no-audit --no-fund && npm run build)
-cp -r "$repo_root/grafana/plugins/hamama-assistant-app/dist" "$plugins/hamama-assistant-app"
-find "$plugins/hamama-assistant-app" -name '*.map' -delete
-
 # --- Infinity ---------------------------------------------------------------
 fetch "https://grafana.com/api/plugins/yesoreyeram-infinity-datasource/versions/${INFINITY_VERSION}/download?os=linux&arch=amd64" \
   "$INFINITY_ZIP_SHA256" "$work/infinity.zip"
 unzip -q "$work/infinity.zip" -d "$plugins"
 
-# --- Grafana frontend: extension sidebar allow-list ----------------------------
-docker pull -q "$GRAFANA_IMAGE" >/dev/null
-build_dir=/usr/share/grafana/public/build
-chunk=$(docker run --rm --entrypoint sh "$GRAFANA_IMAGE" -c \
-  "grep -l 'grafana-grotfood-app\"]' $build_dir/*.js" | xargs -n1 basename)
-mkdir -p "$work/context/public-build"
-cid=$(docker create "$GRAFANA_IMAGE")
-docker cp "$cid:$build_dir/$chunk" "$work/context/public-build/$chunk"
-docker cp "$cid:$build_dir/assets-manifest.json" "$work/context/public-build/assets-manifest.json"
-docker rm "$cid" >/dev/null
-python3 "$repo_root/grafana/patches/extension-sidebar-allowlist.py" "$work/context/public-build"
-chmod -R go+rX "$work/context/public-build"
+if [ -n "$stage_only" ]; then
+  mkdir -p "$stage_only"
+  rm -rf "$stage_only/grafana-llm-app" "$stage_only/yesoreyeram-infinity-datasource"
+  cp -r "$plugins/grafana-llm-app" "$plugins/yesoreyeram-infinity-datasource" "$stage_only/"
+  chmod -R u+rwX,go+rX "$stage_only"
+  echo "staged plugins in $stage_only"
+  exit 0
+fi
+
+# --- Our Grafana Assistant (frontend + backend) -----------------------------
+assistant="$repo_root/grafana/plugins/grafana-assistant-app"
+(cd "$assistant" && npm ci --no-audit --no-fund && npm run build)
+(cd "$assistant" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+  -o dist/gpx_assistant_linux_amd64 -ldflags "-w -s -extldflags \"-static\"" ./pkg)
+cp -r "$assistant/dist" "$plugins/grafana-assistant-app"
+find "$plugins/grafana-assistant-app" -name '*.map' -delete
 
 chmod -R u+rwX,go+rX "$plugins"
 ls "$plugins"
