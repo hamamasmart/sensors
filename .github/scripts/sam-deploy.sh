@@ -11,7 +11,8 @@
 #        deployment). The real image URI on every later deploy.
 #
 # Secrets arrive via env vars (DATABASE_URL, AUTH_TOKEN, PHYTECH_EMAIL,
-# PHYTECH_PASSWORD, OPENROUTER_API_KEY) rather than argv so values with shell
+# PHYTECH_PASSWORD, OPENROUTER_API_KEY, GRAFANA_DB_PASSWORD,
+# GRAFANA_ADMIN_PASSWORD) rather than argv so values with shell
 # metacharacters don't break sam's parameter parsing. Also reads AWS_REGION and SAM_BUCKET from the environment
 # (set by configure-aws-credentials and ensure-sam-bucket.sh).
 set -euo pipefail
@@ -42,4 +43,6 @@ sam deploy \
     AuthToken="${AUTH_TOKEN}" \
     PhytechEmail="${PHYTECH_EMAIL}" \
     PhytechPassword="${PHYTECH_PASSWORD}" \
-    OpenRouterApiKey="${OPENROUTER_API_KEY}"
+    OpenRouterApiKey="${OPENROUTER_API_KEY}" \
+    GrafanaDbPassword="${GRAFANA_DB_PASSWORD}" \
+    GrafanaAdminPassword="${GRAFANA_ADMIN_PASSWORD}"
